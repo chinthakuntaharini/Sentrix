@@ -1,0 +1,42 @@
+# Manual GitHub Upload Steps for VeeSee
+
+Since you've completed authentication, run these commands one by one:
+
+## Step 1: Create GitHub Repository
+gh repo create VeeSee --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System"
+
+## Step 2: Initialize Git (if not done)
+git init
+
+## Step 3: Configure Git
+git config user.name "Your Name"
+git config user.email "your.email@example.com"
+
+## Step 4: Add all files
+git add .
+
+## Step 5: Create initial commit
+git commit -m "Initial commit - VeeSee AI Vehicle Surveillance System"
+
+## Step 6: Get your GitHub username
+gh api user --jq .login
+
+## Step 7: Add remote (replace YOUR_USERNAME with result from step 6)
+git remote add origin https://github.com/YOUR_USERNAME/VeeSee.git
+
+## Step 8: Push to GitHub
+git branch -M main
+git push -u origin main
+
+## Step 9: Add topics
+gh repo edit --add-topic ai,computer-vision,surveillance,yolov8,license-plate-recognition
+
+## Step 10: Open in browser
+gh repo view --web
+
+---
+
+If you get "repository already exists" error, try:
+gh repo create VeeSee-AI-Surveillance --public --description "AI-Powered Vehicle Surveillance System"
+
+Then use VeeSee-AI-Surveillance as the repository name in step 7.
