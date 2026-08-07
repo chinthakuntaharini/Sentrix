@@ -1,7 +1,8 @@
-# Core Dependencies
-flask==2.3.3
-fastapi==0.104.1
-uvicorn==0.24.0
+# Core Dependencies - Desktop Application
+PyQt6==6.6.0
+PyQt6-Qt6==6.6.0
+keyring==24.3.0
+pycognito==2024.5.1
 
 # Computer Vision & Image Processing
 opencv-python==4.8.1.78
@@ -24,9 +25,9 @@ pytesseract==0.3.10
 pymongo==4.5.0
 boto3==1.29.7
 
-# Web Framework & UI
-jinja2==3.1.2
-flask-cors==4.0.0
+# Web Framework & UI - Removed for desktop app
+# jinja2==3.1.2
+# flask-cors==4.0.0
 requests==2.31.0
 
 # Utilities
