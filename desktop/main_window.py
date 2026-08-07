@@ -217,10 +217,10 @@ class MainWindow(QMainWindow):
     def _select_webcam(self):
         """Open dialog to select webcam index."""
         index, ok = QInputDialog.getInt(
-            self, 
-            "Select Webcam", 
-            "Webcam Index (0 for default camera):",
-            0, 0, 10, 1
+            self,
+            "Select Webcam",
+            "Webcam Index (0=default, 3=Iriun):",
+            3, 0, 10, 1
         )
         if ok:
             self.start_feed(str(index))

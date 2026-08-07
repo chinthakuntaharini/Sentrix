@@ -40,7 +40,7 @@ class AppSettings(TypedDict):
 
 # Default settings
 DEFAULT_SETTINGS: AppSettings = {
-    "camera_source": "0",
+    "camera_source": "3",
     "resolution": (1280, 720),
     "fps_limit": 30,
     "confidence_threshold": 0.5,

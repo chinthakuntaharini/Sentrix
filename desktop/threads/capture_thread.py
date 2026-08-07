@@ -109,11 +109,10 @@ class CaptureThread(QThread):
         """Initialize the OpenCV capture object."""
         try:
             if isinstance(self.source, int):
-                # Webcam
-                self._cap = cv2.VideoCapture(self.source)
-                logger.info(f"Initializing webcam {self.source}")
+                # Force DirectShow on Windows — MSMF fails with virtual cameras (e.g. Iriun)
+                self._cap = cv2.VideoCapture(self.source, cv2.CAP_DSHOW)
+                logger.info(f"Initializing webcam {self.source} (DirectShow)")
             else:
-                # RTSP stream or video file
                 self._cap = cv2.VideoCapture(str(self.source))
                 logger.info(f"Initializing video source: {self.source}")
             
