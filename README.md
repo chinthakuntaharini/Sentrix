@@ -365,6 +365,11 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - ✅ Private use allowed
 - ❌ No warranty or liability
 
+## 👥 Contributors
+
+- [chinthakuntaharini](https://github.com/chinthakuntaharini) — Project Owner
+- [vedanth-raj](https://github.com/vedanth-raj) — Collaborator
+
 ## 🙏 Acknowledgments
 
 - **Ultralytics**: YOLOv8 object detection framework
