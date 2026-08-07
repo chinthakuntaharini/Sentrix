@@ -154,6 +154,11 @@ class SentrixApp(QObject):
             from desktop.main_window import MainWindow
             from desktop.sync_checker import SyncChecker
 
+            # Pre-warm the AI pipeline before creating MainWindow
+            # This loads torch/ultralytics/easyocr in the main thread
+            # where the DLL context is stable (avoids WinError 1114)
+            self._preload_pipeline()
+
             self.main_window = MainWindow(
                 auth_tokens=self.auth_tokens,
                 settings=self.settings,
@@ -180,6 +185,70 @@ class SentrixApp(QObject):
         except ImportError as e:
             logger.warning(f"Could not import MainWindow: {e}")
             self._show_info("Application initialised. Main window coming soon.")
+
+    def _preload_pipeline(self):
+        """
+        Pre-import torch, ultralytics, and easyocr in the main Qt thread.
+        Showing a progress dialog so the user sees something during load.
+        This prevents WinError 1114 (DLL init failure) that occurs when
+        these libraries are first imported from a QThread.
+        """
+        from PyQt6.QtWidgets import QProgressDialog
+        from PyQt6.QtCore import Qt
+
+        steps = [
+            ("Loading AI engine…",        self._try_import_torch),
+            ("Loading vehicle detector…", self._try_import_yolo),
+            ("Loading OCR engine…",       self._try_import_easyocr),
+        ]
+
+        progress = QProgressDialog("Initialising Sentrix…", None, 0, len(steps))
+        progress.setWindowTitle("Please Wait")
+        progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        progress.setMinimumDuration(0)
+        progress.setMinimumWidth(350)
+        progress.show()
+
+        from PyQt6.QtWidgets import QApplication
+        for i, (label, fn) in enumerate(steps):
+            progress.setLabelText(label)
+            progress.setValue(i)
+            QApplication.processEvents()
+            fn()
+
+        progress.setValue(len(steps))
+        progress.close()
+
+    def _try_import_torch(self):
+        try:
+            import torch  # noqa: F401
+            logger.info(f"torch pre-loaded: {torch.__version__}")
+        except Exception as e:
+            logger.warning(f"torch pre-load failed: {e}")
+
+    def _try_import_yolo(self):
+        try:
+            from ultralytics import YOLO  # noqa: F401
+            # Touch the model so it downloads/loads now rather than on first frame
+            from detection.vehicle_detector import VehicleDetector
+            self._preloaded_vehicle_detector = VehicleDetector(
+                confidence_threshold=self.settings.get('confidence_threshold', 0.5))
+            logger.info("YOLOv8 pre-loaded")
+        except Exception as e:
+            logger.warning(f"YOLOv8 pre-load failed: {e}")
+            self._preloaded_vehicle_detector = None
+
+    def _try_import_easyocr(self):
+        try:
+            from ocr.easyocr_reader import OCRReader  # noqa: F401
+            if self.settings.get('ocr_enabled', True):
+                self._preloaded_ocr_reader = OCRReader()
+                logger.info("EasyOCR pre-loaded")
+            else:
+                self._preloaded_ocr_reader = None
+        except Exception as e:
+            logger.warning(f"EasyOCR pre-load failed: {e}")
+            self._preloaded_ocr_reader = None
 
     # ------------------------------------------------------------------
     # Session expiry

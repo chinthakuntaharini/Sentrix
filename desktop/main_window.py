@@ -303,18 +303,37 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, "About Sentrix", about_text)
     
     def _init_pipeline_components(self):
-        """Lazy-import and construct all AI pipeline components."""
-
-        # ── VehicleDetector (YOLOv8) ──────────────────────────────────
+        """
+        Use pre-loaded pipeline components from SentrixApp if available,
+        otherwise import them now (fallback).
+        Components are pre-loaded in the main thread by SentrixApp._preload_pipeline()
+        to avoid WinError 1114 DLL init failures when first importing torch/easyocr
+        from a QThread context.
+        """
+        # Try to get pre-loaded instances from SentrixApp
+        app_instance = None
         try:
-            from detection.vehicle_detector import VehicleDetector
-            self._vehicle_detector = VehicleDetector(
-                confidence_threshold=self.settings.get('confidence_threshold', 0.5))
-        except Exception as e:
-            logger.warning(f"VehicleDetector unavailable: {e}")
-            self._vehicle_detector = None
-            # Try auto-download with progress dialog (Req 11.7)
-            self._vehicle_detector = self._attempt_model_download()
+            from PyQt6.QtWidgets import QApplication
+            from desktop.app import SentrixApp
+            for obj in QApplication.instance().children():
+                if isinstance(obj, SentrixApp):
+                    app_instance = obj
+                    break
+        except Exception:
+            pass
+
+        # ── VehicleDetector ───────────────────────────────────────────
+        if app_instance and getattr(app_instance, '_preloaded_vehicle_detector', None):
+            self._vehicle_detector = app_instance._preloaded_vehicle_detector
+            logger.info("Using pre-loaded VehicleDetector")
+        else:
+            try:
+                from detection.vehicle_detector import VehicleDetector
+                self._vehicle_detector = VehicleDetector(
+                    confidence_threshold=self.settings.get('confidence_threshold', 0.5))
+            except Exception as e:
+                logger.warning(f"VehicleDetector unavailable: {e}")
+                self._vehicle_detector = self._attempt_model_download()
 
         # ── PlateDetector ─────────────────────────────────────────────
         try:
@@ -325,12 +344,16 @@ class MainWindow(QMainWindow):
             self._plate_detector = None
 
         # ── OCR ───────────────────────────────────────────────────────
-        try:
-            from ocr.easyocr_reader import OCRReader
-            self._ocr_reader = OCRReader() if self.settings.get('ocr_enabled', True) else None
-        except Exception as e:
-            logger.warning(f"OCRReader unavailable: {e}")
-            self._ocr_reader = None
+        if app_instance and getattr(app_instance, '_preloaded_ocr_reader', None) is not None:
+            self._ocr_reader = app_instance._preloaded_ocr_reader
+            logger.info("Using pre-loaded OCRReader")
+        else:
+            try:
+                from ocr.easyocr_reader import OCRReader
+                self._ocr_reader = OCRReader() if self.settings.get('ocr_enabled', True) else None
+            except Exception as e:
+                logger.warning(f"OCRReader unavailable: {e}")
+                self._ocr_reader = None
 
         # ── Color classifier ──────────────────────────────────────────
         try:
