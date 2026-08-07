@@ -1,5 +1,5 @@
 """
-Alert Engine Module for VeeSee surveillance system
+Alert Engine Module for Sentrix surveillance system
 """
 
 import json
@@ -360,11 +360,11 @@ class AlertEngine:
             msg = MimeMultipart()
             msg['From'] = settings.get('username')
             msg['To'] = ', '.join(settings.get('recipients', []))
-            msg['Subject'] = f"VeeSee Alert: {alert['type']}"
+            msg['Subject'] = f"Sentrix Alert: {alert['type']}"
             
             # Email body
             body = f"""
-            VeeSee Surveillance Alert
+            Sentrix Surveillance Alert
             
             Alert Type: {alert['type']}
             Severity: {alert['severity']}
@@ -378,7 +378,7 @@ class AlertEngine:
             - Color: {alert.get('detection_data', {}).get('color', 'N/A')}
             - Make/Model: {alert.get('detection_data', {}).get('make', 'N/A')} {alert.get('detection_data', {}).get('model', 'N/A')}
             
-            This is an automated alert from VeeSee surveillance system.
+            This is an automated alert from Sentrix surveillance system.
             """
             
             msg.attach(MimeText(body, 'plain'))

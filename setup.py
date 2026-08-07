@@ -1,5 +1,5 @@
 """
-VeeSee Setup Script
+Sentrix Setup Script
 """
 
 from setuptools import setup, find_packages
@@ -16,14 +16,14 @@ def read_requirements():
         return [line.strip() for line in fh if line.strip() and not line.startswith("#")]
 
 setup(
-    name="veesee",
+    name="Sentrix",
     version="1.0.0",
-    author="VeeSee Development Team",
-    author_email="dev@veesee.ai",
+    author="Sentrix Development Team",
+    author_email="dev@Sentrix.ai",
     description="AI-Powered Real-Time Vehicle Identification & Surveillance System",
     long_description=read_readme(),
     long_description_content_type="text/markdown",
-    url="https://github.com/veesee/veesee",
+    url="https://github.com/Sentrix/Sentrix",
     packages=find_packages(),
     classifiers=[
         "Development Status :: 4 - Beta",
@@ -61,8 +61,8 @@ setup(
     },
     entry_points={
         "console_scripts": [
-            "veesee=app:main",
-            "veesee-test=run_tests:main",
+            "Sentrix=app:main",
+            "Sentrix-test=run_tests:main",
         ],
     },
     include_package_data=True,
@@ -71,8 +71,8 @@ setup(
         "dashboard": ["templates/*", "static/css/*", "static/js/*"],
     },
     project_urls={
-        "Bug Reports": "https://github.com/veesee/veesee/issues",
-        "Source": "https://github.com/veesee/veesee",
-        "Documentation": "https://veesee.readthedocs.io/",
+        "Bug Reports": "https://github.com/Sentrix/Sentrix/issues",
+        "Source": "https://github.com/Sentrix/Sentrix",
+        "Documentation": "https://Sentrix.readthedocs.io/",
     },
 )

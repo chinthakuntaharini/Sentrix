@@ -1,8 +1,8 @@
-# Design Document: VeeSee PC Desktop Application (Redesign)
+# Design Document: Sentrix PC Desktop Application (Redesign)
 
 ## Overview
 
-VeeSee is being redesigned from a Flask web application into a native Python desktop application using PyQt6. The core AI detection pipeline (YOLOv8, EasyOCR, OpenCV) is preserved and reused; only the presentation layer is replaced. The application operates fully offline by default using DynamoDB Local, and syncs detections to AWS DynamoDB cloud when internet is available. AWS Cognito handles user authentication. A "Watchlist" feature triggers desktop notifications when registered vehicles are detected. The companion mobile experience is a Progressive Web App (PWA) — a responsive web application that users can install as a home screen shortcut from Chrome — which reads detection data from the cloud DynamoDB tables and is out of scope for this spec.
+Sentrix is being redesigned from a Flask web application into a native Python desktop application using PyQt6. The core AI detection pipeline (YOLOv8, EasyOCR, OpenCV) is preserved and reused; only the presentation layer is replaced. The application operates fully offline by default using DynamoDB Local, and syncs detections to AWS DynamoDB cloud when internet is available. AWS Cognito handles user authentication. A "Watchlist" feature triggers desktop notifications when registered vehicles are detected. The companion mobile experience is a Progressive Web App (PWA) — a responsive web application that users can install as a home screen shortcut from Chrome — which reads detection data from the cloud DynamoDB tables and is out of scope for this spec.
 
 The new desktop app presents a two-pane main window: the left pane shows the live camera feed with real-time detection overlays rendered by OpenCV, and the right pane shows a live data tab of recently saved detections. All existing modules under `camera/`, `detection/`, `ocr/`, `preprocessing/`, `classification/`, `alerts/`, and `database/` are adapted rather than rewritten. The Flask `app.py` and `dashboard/` directory are retired and replaced by a new `desktop/` package.
 
@@ -301,7 +301,7 @@ class DynamoDBManager:
 **Responsibilities**:
 - On init: detect connectivity; configure `boto3.resource('dynamodb')` with local or cloud endpoint
 - Every detection saved locally gets `synced = False`; `sync_to_cloud()` flips it to `True` after cloud write
-- Watchlist stored in `veesee-watchlist` table; detections in `veesee-detections`; alerts in `veesee-alerts`
+- Watchlist stored in `Sentrix-watchlist` table; detections in `Sentrix-detections`; alerts in `Sentrix-alerts`
 - All table creates are idempotent (catch `ResourceInUseException`)
 
 ---
@@ -372,7 +372,7 @@ class WatchlistDialog(QDialog):
 
 ## Data Models
 
-### Detection Record (`veesee-detections` DynamoDB table)
+### Detection Record (`Sentrix-detections` DynamoDB table)
 
 ```python
 class DetectionRecord(TypedDict):
@@ -400,7 +400,7 @@ class DetectionRecord(TypedDict):
 
 ---
 
-### Watchlist Entry (`veesee-watchlist` DynamoDB table)
+### Watchlist Entry (`Sentrix-watchlist` DynamoDB table)
 
 ```python
 class WatchlistEntry(TypedDict):
@@ -419,7 +419,7 @@ class WatchlistEntry(TypedDict):
 
 ---
 
-### Alert Record (`veesee-alerts` DynamoDB table)
+### Alert Record (`Sentrix-alerts` DynamoDB table)
 
 ```python
 class AlertRecord(TypedDict):
@@ -452,7 +452,7 @@ class AuthTokens(TypedDict):
 
 ---
 
-### AppSettings (persisted in `~/.veesee/settings.json`)
+### AppSettings (persisted in `~/.Sentrix/settings.json`)
 
 ```python
 class AppSettings(TypedDict):
@@ -798,9 +798,9 @@ def ensure_tables_exist(self) -> None:
 - Caller has `dynamodb:CreateTable` permission (or DynamoDB Local is in use)
 
 **Postconditions**:
-- Tables `veesee-detections`, `veesee-watchlist`, `veesee-alerts` exist on the active endpoint
+- Tables `Sentrix-detections`, `Sentrix-watchlist`, `Sentrix-alerts` exist on the active endpoint
 - If tables already exist (`ResourceInUseException`), the call is a no-op — existing data is preserved
-- GSIs `PlateIndex` and `SyncIndex` exist on `veesee-detections`
+- GSIs `PlateIndex` and `SyncIndex` exist on `Sentrix-detections`
 
 **Loop Invariants**: N/A
 
@@ -867,15 +867,15 @@ def run(self) -> None:
 # main.py — entry point replacing app.py
 import sys
 from PyQt6.QtWidgets import QApplication
-from desktop.app import VeeSeeApp
+from desktop.app import SentrixApp
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("VeeSee")
-    app.setOrganizationName("VeeSee")
+    app.setApplicationName("Sentrix")
+    app.setOrganizationName("Sentrix")
 
-    veesee = VeeSeeApp(app)
-    veesee.start()          # shows LoginWindow, then MainWindow
+    Sentrix = SentrixApp(app)
+    Sentrix.start()          # shows LoginWindow, then MainWindow
 
     sys.exit(app.exec())
 
@@ -910,7 +910,7 @@ def on_watchlist_hit(self, alert: dict) -> None:
     label = alert["label"]         # "Dad's car"
     plate = alert["plate"]         # "MH12AB1234"
     self.tray_icon.showMessage(
-        "VeeSee — Vehicle Detected",
+        "Sentrix — Vehicle Detected",
         f"{label} has arrived!  Plate: {plate}",
         QSystemTrayIcon.MessageIcon.Information,
         duration_msecs=5000
@@ -943,7 +943,7 @@ def trigger_sync(self) -> None:
 # Old Flask pattern (retired):
 # @app.route('/video_feed')
 # def video_feed():
-#     return Response(veesee_system.get_video_stream(), ...)
+#     return Response(Sentrix_system.get_video_stream(), ...)
 
 # New PyQt6 pattern:
 class CaptureThread(QThread):
@@ -1203,7 +1203,7 @@ Properties to test:
 
 ### Property 13: ensure_tables_exist() Idempotency
 
-*For any* DynamoDB endpoint state where the required tables already exist, calling `DynamoDBManager.ensure_tables_exist()` SHALL complete without error, leave existing table data unchanged, and ensure all three tables (`veesee-detections`, `veesee-watchlist`, `veesee-alerts`) plus the required GSIs remain present.
+*For any* DynamoDB endpoint state where the required tables already exist, calling `DynamoDBManager.ensure_tables_exist()` SHALL complete without error, leave existing table data unchanged, and ensure all three tables (`Sentrix-detections`, `Sentrix-watchlist`, `Sentrix-alerts`) plus the required GSIs remain present.
 
 **Validates: Requirements 7.2**
 

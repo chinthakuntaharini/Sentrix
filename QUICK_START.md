@@ -1,17 +1,17 @@
-# VeeSee Quick Start Guide
+# Sentrix Quick Start Guide
 
-Get VeeSee up and running in just a few minutes!
+Get Sentrix up and running in just a few minutes!
 
 ## 🚀 1-Minute Setup (Windows)
 
 ```cmd
 # 1. Install Python 3.8+ from https://python.org (if not installed)
-# 2. Download/extract VeeSee to a folder
-# 3. Open Command Prompt in the VeeSee folder
+# 2. Download/extract Sentrix to a folder
+# 3. Open Command Prompt in the Sentrix folder
 # 4. Run the installation script
 install.bat
 
-# 5. Start VeeSee
+# 5. Start Sentrix
 start.bat
 
 # 6. Open browser to http://localhost:5000
@@ -21,13 +21,13 @@ start.bat
 
 ```bash
 # 1. Ensure Python 3.8+ is installed
-# 2. Clone or download VeeSee
-# 3. Open terminal in VeeSee directory
+# 2. Clone or download Sentrix
+# 3. Open terminal in Sentrix directory
 # 4. Run installation script
 chmod +x install.sh
 ./install.sh
 
-# 5. Start VeeSee
+# 5. Start Sentrix
 source venv/bin/activate
 python app.py
 
@@ -57,8 +57,8 @@ python launcher.py --start --camera "rtsp://admin:password@192.168.1.100/stream"
 docker-compose up -d
 
 # Or build manually
-docker build -t veesee .
-docker run -p 5000:5000 --device=/dev/video0 veesee
+docker build -t Sentrix .
+docker run -p 5000:5000 --device=/dev/video0 Sentrix
 ```
 
 ### Method 3: Manual Setup
@@ -83,7 +83,7 @@ python app.py
 
 ### 1. Access Dashboard
 - Open browser to `http://localhost:5000`
-- You'll see the VeeSee dashboard
+- You'll see the Sentrix dashboard
 
 ### 2. Configure Camera
 - In the Live Camera section, select your camera source:
@@ -225,7 +225,7 @@ After successful setup, you should see:
 
 ## 🎉 What's Next?
 
-Once VeeSee is running:
+Once Sentrix is running:
 
 1. **Explore Features**: Test all dashboard sections
 2. **Customize Settings**: Adjust for your environment
@@ -233,4 +233,4 @@ Once VeeSee is running:
 4. **Scale Up**: Add multiple cameras
 5. **Deploy**: Move to production environment
 
-Enjoy using VeeSee! 🚗✨
+Enjoy using Sentrix! 🚗✨

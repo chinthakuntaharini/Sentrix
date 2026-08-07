@@ -1,5 +1,5 @@
 """
-VeeSee Configuration Management
+Sentrix Configuration Management
 """
 
 import os
@@ -15,7 +15,7 @@ class Config:
     
     # Database Configuration
     DATABASE_TYPE = os.getenv('DATABASE_TYPE', 'sqlite')
-    MONGODB_URL = os.getenv('MONGODB_URL', 'mongodb://localhost:27017/veesee')
+    MONGODB_URL = os.getenv('MONGODB_URL', 'mongodb://localhost:27017/sentrix')
     DYNAMODB_REGION = os.getenv('DYNAMODB_REGION', 'us-east-1')
     
     # Camera Settings
@@ -47,7 +47,7 @@ class Config:
     
     # Logging
     LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')
-    LOG_FILE = os.getenv('LOG_FILE', 'logs/veesee.log')
+    LOG_FILE = os.getenv('LOG_FILE', 'logs/sentrix.log')
     
     # AWS Settings
     AWS_ACCESS_KEY_ID = os.getenv('AWS_ACCESS_KEY_ID', '')

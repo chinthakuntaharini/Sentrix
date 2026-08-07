@@ -1,9 +1,9 @@
 /**
- * VeeSee Dashboard JavaScript
+ * Sentrix Dashboard JavaScript
  * Handles all frontend interactions and API calls
  */
 
-class VeeSeeDashboard {
+class SentrixDashboard {
     constructor() {
         this.isSystemRunning = false;
         this.currentSection = 'dashboard';
@@ -468,7 +468,7 @@ class VeeSeeDashboard {
         const encodedUri = encodeURI(csvContent);
         const link = document.createElement('a');
         link.setAttribute('href', encodedUri);
-        link.setAttribute('download', `veesee_detections_${new Date().toISOString().split('T')[0]}.csv`);
+        link.setAttribute('download', `Sentrix_detections_${new Date().toISOString().split('T')[0]}.csv`);
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -579,5 +579,5 @@ class VeeSeeDashboard {
 
 // Initialize dashboard when DOM is loaded
 document.addEventListener('DOMContentLoaded', () => {
-    window.dashboard = new VeeSeeDashboard();
+    window.dashboard = new SentrixDashboard();
 });

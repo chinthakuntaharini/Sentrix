@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-VeeSee Launcher Script
+Sentrix Launcher Script
 Simple launcher with command-line interface
 """
 
@@ -12,11 +12,11 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(
-        description='VeeSee - AI-Powered Vehicle Surveillance System',
+        description='Sentrix - AI-Powered Vehicle Surveillance System',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='''
 Examples:
-  python launcher.py --start                    # Start VeeSee server
+  python launcher.py --start                    # Start Sentrix server
   python launcher.py --test                     # Run tests
   python launcher.py --install                  # Install dependencies
   python launcher.py --camera 0                 # Start with specific camera
@@ -25,7 +25,7 @@ Examples:
     )
     
     parser.add_argument('--start', action='store_true',
-                       help='Start VeeSee surveillance system')
+                       help='Start Sentrix surveillance system')
     parser.add_argument('--test', action='store_true',
                        help='Run system tests')
     parser.add_argument('--install', action='store_true',
@@ -53,13 +53,13 @@ Examples:
     elif args.test:
         run_tests()
     elif args.start:
-        start_veesee(args.host, args.port)
+        start_Sentrix(args.host, args.port)
     else:
         parser.print_help()
 
 def install_dependencies():
     """Install Python dependencies"""
-    print("Installing VeeSee dependencies...")
+    print("Installing Sentrix dependencies...")
     
     try:
         subprocess.run([sys.executable, '-m', 'pip', 'install', '--upgrade', 'pip'], check=True)
@@ -70,8 +70,8 @@ def install_dependencies():
         sys.exit(1)
 
 def run_tests():
-    """Run VeeSee tests"""
-    print("Running VeeSee tests...")
+    """Run Sentrix tests"""
+    print("Running Sentrix tests...")
     
     try:
         subprocess.run([sys.executable, 'run_tests.py'], check=True)
@@ -79,9 +79,9 @@ def run_tests():
         print(f"❌ Tests failed: {e}")
         sys.exit(1)
 
-def start_veesee(host='0.0.0.0', port=5000):
-    """Start VeeSee server"""
-    print("🚗 Starting VeeSee - AI Vehicle Surveillance System")
+def start_Sentrix(host='0.0.0.0', port=5000):
+    """Start Sentrix server"""
+    print("🚗 Starting Sentrix - AI Vehicle Surveillance System")
     print(f"   Web interface: http://{host}:{port}")
     print("   Press Ctrl+C to stop")
     print("")
@@ -103,9 +103,9 @@ def start_veesee(host='0.0.0.0', port=5000):
     try:
         subprocess.run([sys.executable, 'app.py'], check=True)
     except KeyboardInterrupt:
-        print("\n👋 VeeSee stopped by user")
+        print("\n👋 Sentrix stopped by user")
     except subprocess.CalledProcessError as e:
-        print(f"❌ VeeSee failed to start: {e}")
+        print(f"❌ Sentrix failed to start: {e}")
         sys.exit(1)
 
 if __name__ == '__main__':

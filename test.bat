@@ -1,7 +1,7 @@
 @echo off
-REM VeeSee Test Script for Windows
+REM Sentrix Test Script for Windows
 
-echo VeeSee Test Runner
+echo Sentrix Test Runner
 echo ==================
 echo.
 
@@ -18,5 +18,5 @@ echo [INFO] Activating virtual environment...
 call venv\Scripts\activate.bat
 
 REM Run tests
-echo [INFO] Running VeeSee tests...
+echo [INFO] Running Sentrix tests...
 python run_tests.py

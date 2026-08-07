@@ -1,5 +1,5 @@
 """
-Dashboard Module for VeeSee
+Dashboard Module for Sentrix
 Web dashboard interface
 """
 

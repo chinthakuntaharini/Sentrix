@@ -1,12 +1,12 @@
 #!/bin/bash
 
-# VeeSee Installation Script
+# Sentrix Installation Script
 # AI-Powered Vehicle Identification & Surveillance System
 
 set -e  # Exit on any error
 
 echo "=========================================="
-echo "VeeSee Installation Script"
+echo "Sentrix Installation Script"
 echo "AI-Powered Vehicle Surveillance System"
 echo "=========================================="
 
@@ -202,7 +202,7 @@ $PIP_CMD install --upgrade pip
 # Install Python dependencies
 print_header "Installing Python dependencies..."
 
-print_status "Installing VeeSee requirements..."
+print_status "Installing Sentrix requirements..."
 $PIP_CMD install -r requirements.txt
 
 # Download AI models
@@ -308,7 +308,7 @@ fi
 if [[ "$OS" == "linux" ]] && command_exists systemctl; then
     print_header "Creating systemd service..."
     
-    SERVICE_FILE="/etc/systemd/system/veesee.service"
+    SERVICE_FILE="/etc/systemd/system/Sentrix.service"
     CURRENT_DIR=$(pwd)
     CURRENT_USER=$(whoami)
     
@@ -316,7 +316,7 @@ if [[ "$OS" == "linux" ]] && command_exists systemctl; then
     
     sudo tee $SERVICE_FILE > /dev/null <<EOF
 [Unit]
-Description=VeeSee AI Vehicle Surveillance System
+Description=Sentrix AI Vehicle Surveillance System
 After=network.target
 
 [Service]
@@ -336,9 +336,9 @@ EOF
     sudo systemctl daemon-reload
     
     print_status "Service created. You can now use:"
-    print_status "  sudo systemctl start veesee    # Start the service"
-    print_status "  sudo systemctl enable veesee   # Enable auto-start on boot"
-    print_status "  sudo systemctl status veesee   # Check service status"
+    print_status "  sudo systemctl start Sentrix    # Start the service"
+    print_status "  sudo systemctl enable Sentrix   # Enable auto-start on boot"
+    print_status "  sudo systemctl status Sentrix   # Check service status"
 fi
 
 # Final instructions
@@ -346,7 +346,7 @@ print_header "Installation completed!"
 
 echo ""
 echo "=========================================="
-echo "VeeSee Installation Summary"
+echo "Sentrix Installation Summary"
 echo "=========================================="
 echo ""
 print_status "✓ System dependencies installed"
@@ -368,7 +368,7 @@ echo ""
 echo "2. Run comprehensive tests:"
 echo "   python run_tests.py"
 echo ""
-echo "3. Start VeeSee:"
+echo "3. Start Sentrix:"
 echo "   python app.py"
 echo ""
 echo "4. Open web browser and go to:"
@@ -377,8 +377,8 @@ echo ""
 
 if [[ "$OS" == "linux" ]] && command_exists systemctl; then
     echo "5. (Optional) Start as system service:"
-    echo "   sudo systemctl start veesee"
-    echo "   sudo systemctl enable veesee"
+    echo "   sudo systemctl start Sentrix"
+    echo "   sudo systemctl enable Sentrix"
     echo ""
 fi
 

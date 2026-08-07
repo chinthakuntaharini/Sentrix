@@ -1,5 +1,5 @@
 """
-VeeSee - AI-Powered Vehicle Identification & Surveillance System
+Sentrix - AI-Powered Vehicle Identification & Surveillance System
 Main Application Entry Point
 """
 
@@ -18,7 +18,7 @@ from datetime import datetime
 project_root = Path(__file__).parent
 sys.path.append(str(project_root))
 
-# Import VeeSee modules
+# Import Sentrix modules
 from camera.webcam import WebcamCapture
 from camera.rtsp import RTSPCapture
 from detection.vehicle_detector import VehicleDetector
@@ -33,8 +33,8 @@ from alerts.alert_engine import AlertEngine
 app = Flask(__name__)
 CORS(app)
 
-class VeeSeeSurveillanceSystem:
-    """Main VeeSee surveillance system controller"""
+class SentrixSurveillanceSystem:
+    """Main Sentrix surveillance system controller"""
     
     def __init__(self):
         self.is_running = False
@@ -65,7 +65,7 @@ class VeeSeeSurveillanceSystem:
                 self.camera = RTSPCapture(camera_source)
             
             self.is_running = True
-            print("VeeSee surveillance system started...")
+            print("Sentrix surveillance system started...")
             return True
         except Exception as e:
             print(f"Error starting surveillance: {e}")
@@ -76,7 +76,7 @@ class VeeSeeSurveillanceSystem:
         self.is_running = False
         if self.camera:
             self.camera.release()
-        print("VeeSee surveillance system stopped.")
+        print("Sentrix surveillance system stopped.")
     
     def process_frame(self, frame):
         """Process a single frame for vehicle detection"""
@@ -190,8 +190,8 @@ class VeeSeeSurveillanceSystem:
         
         return frame
 
-# Initialize VeeSee system
-veesee_system = VeeSeeSurveillanceSystem()
+# Initialize Sentrix system
+sentrix_system = SentrixSurveillanceSystem()
 
 @app.route('/')
 def index():
@@ -204,37 +204,37 @@ def start_surveillance():
     data = request.get_json()
     camera_source = data.get('camera_source', 0)
     
-    success = veesee_system.start_surveillance(camera_source)
+    success = sentrix_system.start_surveillance(camera_source)
     return jsonify({'success': success})
 
 @app.route('/api/stop_surveillance', methods=['POST'])
 def stop_surveillance():
     """API endpoint to stop surveillance"""
-    veesee_system.stop_surveillance()
+    sentrix_system.stop_surveillance()
     return jsonify({'success': True})
 
 @app.route('/api/stats')
 def get_stats():
     """Get system statistics"""
-    return jsonify(veesee_system.stats)
+    return jsonify(sentrix_system.stats)
 
 @app.route('/api/detections')
 def get_detections():
     """Get recent detections"""
-    detections = veesee_system.database.get_recent_detections(limit=50)
+    detections = sentrix_system.database.get_recent_detections(limit=50)
     return jsonify(detections)
 
 @app.route('/api/search')
 def search_detections():
     """Search detections"""
     query = request.args.get('q', '')
-    results = veesee_system.database.search_detections(query)
+    results = sentrix_system.database.search_detections(query)
     return jsonify(results)
 
 @app.route('/video_feed')
 def video_feed():
     """Video streaming route"""
-    return Response(veesee_system.get_video_stream(),
+    return Response(sentrix_system.get_video_stream(),
                     mimetype='multipart/x-mixed-replace; boundary=frame')
 
 if __name__ == '__main__':
@@ -243,5 +243,5 @@ if __name__ == '__main__':
     os.makedirs('dashboard/templates', exist_ok=True)
     os.makedirs('dashboard/static', exist_ok=True)
     
-    print("Starting VeeSee - AI-Powered Vehicle Surveillance System")
+    print("Starting Sentrix - AI-Powered Vehicle Surveillance System")
     app.run(debug=True, host='0.0.0.0', port=5000, threaded=True)

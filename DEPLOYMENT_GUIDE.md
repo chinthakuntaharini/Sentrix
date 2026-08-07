@@ -1,6 +1,6 @@
-# VeeSee Deployment Guide
+# Sentrix Deployment Guide
 
-This guide covers various deployment options for the VeeSee AI-Powered Vehicle Surveillance System.
+This guide covers various deployment options for the Sentrix AI-Powered Vehicle Surveillance System.
 
 ## Table of Contents
 
@@ -52,20 +52,20 @@ This guide covers various deployment options for the VeeSee AI-Powered Vehicle S
 
 ### System Service (Linux)
 
-1. **Install VeeSee**
+1. **Install Sentrix**
    ```bash
    ./install.sh
    ```
 
 2. **Configure Service**
    ```bash
-   sudo systemctl enable veesee
-   sudo systemctl start veesee
+   sudo systemctl enable Sentrix
+   sudo systemctl start Sentrix
    ```
 
 3. **Check Status**
    ```bash
-   sudo systemctl status veesee
+   sudo systemctl status Sentrix
    ```
 
 ### Reverse Proxy Setup (Nginx)
@@ -112,17 +112,17 @@ sudo crontab -e
 
 1. **Build Image**
    ```bash
-   docker build -t veesee:latest .
+   docker build -t Sentrix:latest .
    ```
 
 2. **Run Container**
    ```bash
    docker run -d \
-     --name veesee \
+     --name Sentrix \
      -p 5000:5000 \
      --device=/dev/video0:/dev/video0 \
      -v $(pwd)/data:/app/data \
-     veesee:latest
+     Sentrix:latest
    ```
 
 ### Docker Compose
@@ -134,12 +134,12 @@ sudo crontab -e
 
 2. **View Logs**
    ```bash
-   docker-compose logs -f veesee-app
+   docker-compose logs -f Sentrix-app
    ```
 
 3. **Scale Services**
    ```bash
-   docker-compose up -d --scale veesee-app=3
+   docker-compose up -d --scale Sentrix-app=3
    ```
 
 ## Cloud Deployment
@@ -151,11 +151,11 @@ sudo crontab -e
    - AMI: Ubuntu 20.04 LTS
    - Security Groups: Allow ports 22, 80, 443, 5000
 
-2. **Install VeeSee**
+2. **Install Sentrix**
    ```bash
    ssh ubuntu@your-instance-ip
-   git clone https://github.com/your-repo/veesee.git
-   cd veesee
+   git clone https://github.com/your-repo/Sentrix.git
+   cd Sentrix
    ./install.sh
    ```
 
@@ -169,7 +169,7 @@ sudo crontab -e
 
 ```json
 {
-  "family": "veesee-task",
+  "family": "Sentrix-task",
   "networkMode": "awsvpc",
   "requiresCompatibilities": ["FARGATE"],
   "cpu": "1024",
@@ -177,8 +177,8 @@ sudo crontab -e
   "executionRoleArn": "arn:aws:iam::account:role/ecsTaskExecutionRole",
   "containerDefinitions": [
     {
-      "name": "veesee",
-      "image": "your-account.dkr.ecr.region.amazonaws.com/veesee:latest",
+      "name": "Sentrix",
+      "image": "your-account.dkr.ecr.region.amazonaws.com/Sentrix:latest",
       "portMappings": [
         {
           "containerPort": 5000,
@@ -200,8 +200,8 @@ sudo crontab -e
 
 1. **Cloud Run Deployment**
    ```bash
-   gcloud builds submit --tag gcr.io/PROJECT-ID/veesee
-   gcloud run deploy --image gcr.io/PROJECT-ID/veesee --platform managed
+   gcloud builds submit --tag gcr.io/PROJECT-ID/Sentrix
+   gcloud run deploy --image gcr.io/PROJECT-ID/Sentrix --platform managed
    ```
 
 2. **GKE Deployment**
@@ -209,20 +209,20 @@ sudo crontab -e
    apiVersion: apps/v1
    kind: Deployment
    metadata:
-     name: veesee
+     name: Sentrix
    spec:
      replicas: 3
      selector:
        matchLabels:
-         app: veesee
+         app: Sentrix
      template:
        metadata:
          labels:
-           app: veesee
+           app: Sentrix
        spec:
          containers:
-         - name: veesee
-           image: gcr.io/PROJECT-ID/veesee:latest
+         - name: Sentrix
+           image: gcr.io/PROJECT-ID/Sentrix:latest
            ports:
            - containerPort: 5000
    ```
@@ -279,7 +279,7 @@ sudo ufw enable
 FLASK_ENV=production
 SECRET_KEY=your-very-long-random-secret-key
 DATABASE_TYPE=mongodb
-MONGODB_URL=mongodb://user:pass@cluster.mongodb.net/veesee?ssl=true
+MONGODB_URL=mongodb://user:pass@cluster.mongodb.net/Sentrix?ssl=true
 ENABLE_EMAIL_ALERTS=True
 SMTP_USERNAME=alerts@company.com
 SMTP_PASSWORD=app-specific-password
@@ -353,13 +353,13 @@ netstat -tlnp | grep 5000
 ### Log Analysis
 ```bash
 # View application logs
-tail -f logs/veesee.log
+tail -f logs/Sentrix.log
 
 # System logs
-journalctl -u veesee -f
+journalctl -u Sentrix -f
 
 # Docker logs
-docker logs -f veesee
+docker logs -f Sentrix
 ```
 
 ### Performance Monitoring
@@ -381,15 +381,15 @@ curl http://localhost:5000/api/stats
 #!/bin/bash
 response=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:5000/)
 if [ $response != "200" ]; then
-    systemctl restart veesee
-    echo "VeeSee restarted due to health check failure"
+    systemctl restart Sentrix
+    echo "Sentrix restarted due to health check failure"
 fi
 ```
 
 ### Backup Strategy
 ```bash
 # Database backup
-mongodump --uri="mongodb://localhost:27017/veesee" --out=backup/$(date +%Y%m%d)
+mongodump --uri="mongodb://localhost:27017/Sentrix" --out=backup/$(date +%Y%m%d)
 
 # Configuration backup
 tar -czf backup/config_$(date +%Y%m%d).tar.gz .env config/
@@ -403,7 +403,7 @@ tar -czf backup/config_$(date +%Y%m%d).tar.gz .env config/
 # Application updates
 git pull origin main
 pip install -r requirements.txt
-systemctl restart veesee
+systemctl restart Sentrix
 
 # System updates
 sudo apt update && sudo apt upgrade -y

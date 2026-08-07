@@ -1,5 +1,5 @@
 """
-VeeSee Test Runner
+Sentrix Test Runner
 Run comprehensive tests for all modules
 """
 
@@ -88,7 +88,7 @@ def run_quick_tests():
 
 def run_all_tests():
     """Run all available tests"""
-    print("Running All VeeSee Tests")
+    print("Running All Sentrix Tests")
     print("="*60)
     
     all_tests = [
@@ -179,7 +179,7 @@ def check_dependencies():
 
 def main():
     """Main test runner"""
-    print("VeeSee AI Vehicle Surveillance System - Test Runner")
+    print("Sentrix AI Vehicle Surveillance System - Test Runner")
     print("=" * 60)
     
     # Check dependencies first

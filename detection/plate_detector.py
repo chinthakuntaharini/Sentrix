@@ -369,7 +369,7 @@ def test_plate_detection():
                             cv2.putText(annotated_frame, vehicle_type, 
                                       (x1, y1-10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
                 
-                cv2.imshow('VeeSee Plate Detection Test', annotated_frame)
+                cv2.imshow('Sentrix Plate Detection Test', annotated_frame)
                 
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     break

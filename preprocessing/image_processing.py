@@ -416,7 +416,7 @@ def test_image_processing():
                             
                             print(f"Processed plate #{processed_count}")
                 
-                cv2.imshow('VeeSee Processing Test', frame)
+                cv2.imshow('Sentrix Processing Test', frame)
                 
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     break

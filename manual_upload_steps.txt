@@ -1,9 +1,9 @@
-# Manual GitHub Upload Steps for VeeSee
+# Manual GitHub Upload Steps for Sentrix
 
 Since you've completed authentication, run these commands one by one:
 
 ## Step 1: Create GitHub Repository
-gh repo create VeeSee --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System"
+gh repo create Sentrix --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System"
 
 ## Step 2: Initialize Git (if not done)
 git init
@@ -16,13 +16,13 @@ git config user.email "your.email@example.com"
 git add .
 
 ## Step 5: Create initial commit
-git commit -m "Initial commit - VeeSee AI Vehicle Surveillance System"
+git commit -m "Initial commit - Sentrix AI Vehicle Surveillance System"
 
 ## Step 6: Get your GitHub username
 gh api user --jq .login
 
 ## Step 7: Add remote (replace YOUR_USERNAME with result from step 6)
-git remote add origin https://github.com/YOUR_USERNAME/VeeSee.git
+git remote add origin https://github.com/YOUR_USERNAME/Sentrix.git
 
 ## Step 8: Push to GitHub
 git branch -M main
@@ -37,6 +37,6 @@ gh repo view --web
 ---
 
 If you get "repository already exists" error, try:
-gh repo create VeeSee-AI-Surveillance --public --description "AI-Powered Vehicle Surveillance System"
+gh repo create Sentrix-AI-Surveillance --public --description "AI-Powered Vehicle Surveillance System"
 
-Then use VeeSee-AI-Surveillance as the repository name in step 7.
+Then use Sentrix-AI-Surveillance as the repository name in step 7.

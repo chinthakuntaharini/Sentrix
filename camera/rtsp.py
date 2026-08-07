@@ -253,7 +253,7 @@ def test_rtsp(rtsp_url: str = None):
                 frame_count += 1
                 # Resize for display if too large
                 display_frame = cv2.resize(frame, (960, 540))
-                cv2.imshow('VeeSee RTSP Test', display_frame)
+                cv2.imshow('Sentrix RTSP Test', display_frame)
                 
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     break

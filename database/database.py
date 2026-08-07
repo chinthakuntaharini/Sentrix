@@ -1,5 +1,5 @@
 """
-Database Module for VeeSee surveillance system
+Database Module for Sentrix surveillance system
 """
 
 import os
@@ -59,7 +59,7 @@ class DatabaseManager:
             db_dir = Path(__file__).parent.parent / 'data'
             db_dir.mkdir(exist_ok=True)
             
-            self.db_path = db_dir / 'veesee.db'
+            self.db_path = db_dir / 'Sentrix.db'
             self.connection = sqlite3.connect(str(self.db_path), check_same_thread=False)
             self.connection.row_factory = sqlite3.Row  # Enable column access by name
             
@@ -147,7 +147,7 @@ class DatabaseManager:
                 self.connection_string = 'mongodb://localhost:27017/'
             
             self.client = MongoClient(self.connection_string)
-            self.db = self.client['veesee']
+            self.db = self.client['Sentrix']
             
             # Collections
             self.detections_collection = self.db['detections']
@@ -172,9 +172,9 @@ class DatabaseManager:
             self.dynamodb = boto3.resource('dynamodb', region_name='us-east-1')
             
             # Table names
-            self.detections_table_name = 'veesee-detections'
-            self.alerts_table_name = 'veesee-alerts'
-            self.cameras_table_name = 'veesee-cameras'
+            self.detections_table_name = 'Sentrix-detections'
+            self.alerts_table_name = 'Sentrix-alerts'
+            self.cameras_table_name = 'Sentrix-cameras'
             
             # Create tables if they don't exist
             self._create_dynamodb_tables()

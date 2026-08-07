@@ -1,5 +1,5 @@
 """
-Detection Module for VeeSee
+Detection Module for Sentrix
 Vehicle and license plate detection
 """
 

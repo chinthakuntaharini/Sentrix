@@ -459,7 +459,7 @@ def test_color_classification():
                 cv2.putText(annotated_frame, f"Classifications: {classification_count}", 
                           (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
                 
-                cv2.imshow('VeeSee Color Classification Test', annotated_frame)
+                cv2.imshow('Sentrix Color Classification Test', annotated_frame)
                 
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     break

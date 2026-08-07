@@ -1,4 +1,4 @@
-# Complete VeeSee GitHub Setup Guide
+# Complete Sentrix GitHub Setup Guide
 
 ## 🚀 Quick Setup Instructions
 
@@ -6,7 +6,7 @@
 Open a **new Command Prompt** and run:
 
 ```cmd
-cd C:\VeeSee\VeeSee
+cd C:\Sentrix\Sentrix
 gh auth login
 ```
 
@@ -27,7 +27,7 @@ After authentication, run these commands **one by one**:
 
 ```cmd
 # Create GitHub repository
-gh repo create VeeSee --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System"
+gh repo create Sentrix --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System"
 
 # Initialize local git repository  
 git init
@@ -40,13 +40,13 @@ git config user.email "your.email@example.com"
 git add .
 
 # Create initial commit
-git commit -m "Initial commit - VeeSee AI Vehicle Surveillance System"
+git commit -m "Initial commit - Sentrix AI Vehicle Surveillance System"
 
 # Get your GitHub username
 gh api user --jq .login
 
 # Add GitHub remote (replace YOUR_USERNAME with actual username from above)
-git remote add origin https://github.com/YOUR_USERNAME/VeeSee.git
+git remote add origin https://github.com/YOUR_USERNAME/Sentrix.git
 
 # Push to GitHub
 git branch -M main
@@ -59,7 +59,7 @@ git push -u origin main
 gh repo view --web
 ```
 
-This will open your new VeeSee repository in the browser!
+This will open your new Sentrix repository in the browser!
 
 ## 🎯 Alternative: Automated Script
 
@@ -110,7 +110,7 @@ gh repo edit --add-topic ai,computer-vision,surveillance,yolov8,license-plate-re
 
 ### Create First Release
 ```cmd
-gh release create v1.0.0 --title "VeeSee v1.0.0 - Initial Release" --notes "🚗 AI-Powered Vehicle Surveillance System
+gh release create v1.0.0 --title "Sentrix v1.0.0 - Initial Release" --notes "🚗 AI-Powered Vehicle Surveillance System
 
 Features:
 ✅ Real-time vehicle detection using YOLOv8  
@@ -135,7 +135,7 @@ gh repo edit --enable-issues --enable-wiki --enable-projects
 After upload, your GitHub repository will show:
 
 ```
-VeeSee/
+Sentrix/
 ├── 📱 Application Core
 │   ├── app.py                 # Main Flask app
 │   ├── config.py              # Configuration
@@ -171,7 +171,7 @@ VeeSee/
 
 You'll know setup worked when:
 
-✅ **Repository Created** - Visible at `https://github.com/YOUR_USERNAME/VeeSee`  
+✅ **Repository Created** - Visible at `https://github.com/YOUR_USERNAME/Sentrix`  
 ✅ **All Files Uploaded** - 50+ files including all modules  
 ✅ **README Displays** - Shows project overview with badges  
 ✅ **Topics Added** - Repository tagged with relevant topics  
@@ -181,7 +181,7 @@ You'll know setup worked when:
 
 ```cmd
 # Clone repository elsewhere
-gh repo clone YOUR_USERNAME/VeeSee
+gh repo clone YOUR_USERNAME/Sentrix
 
 # Create an issue
 gh issue create --title "Enhancement: Add night vision support" --body "Feature request description"
@@ -190,7 +190,7 @@ gh issue create --title "Enhancement: Add night vision support" --body "Feature 
 gh pr create --title "Add new feature" --body "Description of changes"
 
 # Check repository stats  
-gh repo view YOUR_USERNAME/VeeSee
+gh repo view YOUR_USERNAME/Sentrix
 
 # Open repository in browser
 gh repo view --web
