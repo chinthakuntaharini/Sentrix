@@ -1,301 +1,305 @@
 """
 Capture Thread
 
-Handles continuous frame capture from camera sources (webcam, RTSP, video files).
+Handles continuous frame capture from:
+  - Webcam (integer index) — uses DirectShow backend on Windows (fixes Iriun)
+  - RTSP streams (URL string) — reconnects up to 3 times on drop
+  - Video files (file path string) — loops at end of file, no reconnect logic
 """
 
 import logging
+import os
 import time
 import threading
-from typing import Union, Optional
+from typing import Union
 import cv2
 import numpy as np
-from PyQt6.QtCore import QThread, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QThread, pyqtSignal
 
 logger = logging.getLogger(__name__)
 
+# Recognised video file extensions
+_VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mov', '.mkv', '.wmv', '.flv', '.webm', '.m4v', '.ts'}
+
+
+def _is_video_file(source) -> bool:
+    """Return True if source is a local video file path."""
+    if isinstance(source, int):
+        return False
+    ext = os.path.splitext(str(source))[1].lower()
+    return ext in _VIDEO_EXTENSIONS
+
+
 class CaptureThread(QThread):
     """
-    Thread for continuously capturing frames from video sources.
-    
-    Supports:
-    - Webcam (integer index)
-    - RTSP streams (URL string)
-    - Video files (file path string)
+    QThread that reads frames from a video source and emits them.
+
+    Behaviour differs by source type:
+    - Webcam / RTSP: on read failure, attempt reconnect up to 3 times then emit final error.
+    - Video file: on EOF (read returns False), seek back to frame 0 and continue (loop).
+      The loop can be disabled by setting `loop_video = False` before starting.
     """
-    
-    # Signals
-    frame_ready = pyqtSignal(object)  # np.ndarray
-    error_occurred = pyqtSignal(str)  # Error message
-    fps_updated = pyqtSignal(float)   # Current FPS
-    
+
+    frame_ready    = pyqtSignal(object)  # np.ndarray
+    error_occurred = pyqtSignal(str)     # error message (empty string = cleared)
+    fps_updated    = pyqtSignal(float)   # current FPS
+
     def __init__(self, source: Union[str, int], fps_limit: int = 30, parent=None):
         super().__init__(parent)
-        
-        self.source = source
-        self.fps_limit = fps_limit
+
+        self.source      = source
+        self.fps_limit   = fps_limit
         self.frame_delay = 1.0 / fps_limit if fps_limit > 0 else 0
-        
-        # Thread control
+        self.loop_video  = True   # loop video files by default
+
+        self._is_file    = _is_video_file(source)
         self._stop_event = threading.Event()
         self._is_running = False
-        
-        # OpenCV capture object
-        self._cap = None
-        
-        # Statistics
-        self._frame_count = 0
-        self._start_time = None
-        self._last_fps_update = 0
-        
-        # Reconnection settings
+        self._cap        = None
+
+        # Stats
+        self._frame_count          = 0
+        self._start_time           = None
+        self._last_fps_update      = 0
+
+        # Reconnect (live sources only)
         self._max_reconnect_attempts = 3
-        self._reconnect_delay = 1.0
-        
-        logger.info(f"Capture thread created for source: {source}")
-    
+        self._reconnect_delay        = 1.0
+
+        logger.info(
+            f"CaptureThread created: source={source!r}  "
+            f"type={'file' if self._is_file else 'live'}  fps_limit={fps_limit}"
+        )
+
+    # ------------------------------------------------------------------
+    # QThread entry point
+    # ------------------------------------------------------------------
+
     def run(self):
-        """Main thread execution loop."""
-        try:
-            self._is_running = True
-            self._start_time = time.time()
-            
-            # Initialize capture
-            if not self._initialize_capture():
-                return
-            
-            logger.info(f"Started capture from source: {self.source}")
-            
-            # Main capture loop
-            while not self._stop_event.is_set() and self._is_running:
-                try:
-                    success = self._capture_frame()
-                    if not success:
+        self._is_running = True
+        self._start_time = time.time()
+
+        if not self._initialize_capture():
+            self._is_running = False
+            return
+
+        logger.info(f"Capture started: {self.source}")
+
+        while not self._stop_event.is_set() and self._is_running:
+            try:
+                success = self._capture_frame()
+                if not success:
+                    if self._is_file:
+                        # EOF — loop or stop
+                        if self.loop_video and not self._stop_event.is_set():
+                            logger.debug("Video EOF — looping")
+                            self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                            continue
+                        else:
+                            logger.info("Video file finished")
+                            break
+                    else:
+                        # Live source failure → reconnect
                         if not self._handle_capture_failure():
                             break
-                    
-                    # Throttle frame rate
-                    if self.frame_delay > 0:
-                        time.sleep(self.frame_delay)
-                
-                except Exception as e:
-                    logger.error(f"Error in capture loop: {e}")
-                    self.error_occurred.emit(f"Capture error: {str(e)}")
-                    time.sleep(0.1)  # Brief pause before continuing
-            
-        except Exception as e:
-            logger.error(f"Fatal error in capture thread: {e}", exc_info=True)
-            self.error_occurred.emit(f"Fatal capture error: {str(e)}")
-        
-        finally:
-            self._cleanup()
-            self._is_running = False
-            logger.info("Capture thread stopped")
-    
+
+                if self.frame_delay > 0:
+                    time.sleep(self.frame_delay)
+
+            except Exception as e:
+                logger.error(f"Capture loop error: {e}")
+                self.error_occurred.emit(f"Capture error: {e}")
+                time.sleep(0.1)
+
+        self._cleanup()
+        self._is_running = False
+        logger.info("CaptureThread stopped")
+
+    # ------------------------------------------------------------------
+    # Public control
+    # ------------------------------------------------------------------
+
     def stop(self):
-        """Stop the capture thread gracefully."""
-        logger.info("Stopping capture thread...")
+        logger.info("Stopping CaptureThread…")
         self._stop_event.set()
         self._is_running = False
-        
-        # Wait for thread to finish (with timeout)
         if self.isRunning():
-            if not self.wait(5000):  # 5 second timeout
-                logger.warning("Capture thread did not stop gracefully, terminating")
+            if not self.wait(5000):
+                logger.warning("CaptureThread did not stop in time, terminating")
                 self.terminate()
                 self.wait()
-    
+
+    # ------------------------------------------------------------------
+    # Initialisation
+    # ------------------------------------------------------------------
+
     def _initialize_capture(self) -> bool:
-        """Initialize the OpenCV capture object."""
         try:
             if isinstance(self.source, int):
-                # Force DirectShow on Windows — MSMF fails with virtual cameras (e.g. Iriun)
+                # DirectShow avoids MSMF failures with virtual cameras (Iriun, OBS, etc.)
                 self._cap = cv2.VideoCapture(self.source, cv2.CAP_DSHOW)
-                logger.info(f"Initializing webcam {self.source} (DirectShow)")
+                logger.info(f"Opening webcam {self.source} via DirectShow")
             else:
                 self._cap = cv2.VideoCapture(str(self.source))
-                logger.info(f"Initializing video source: {self.source}")
-            
+                logger.info(f"Opening source: {self.source}")
+
             if not self._cap or not self._cap.isOpened():
-                error_msg = f"Failed to open video source: {self.source}"
-                logger.error(error_msg)
-                self.error_occurred.emit(error_msg)
+                msg = f"Failed to open: {self.source}"
+                logger.error(msg)
+                self.error_occurred.emit(msg)
                 return False
-            
-            # Configure capture properties
+
             self._configure_capture()
-            
-            # Test read a frame
+
+            # Test-read one frame
             ret, frame = self._cap.read()
             if not ret or frame is None:
-                error_msg = f"Cannot read frames from source: {self.source}"
-                logger.error(error_msg)
-                self.error_occurred.emit(error_msg)
+                msg = f"Cannot read first frame from: {self.source}"
+                logger.error(msg)
+                self.error_occurred.emit(msg)
                 return False
-            
-            logger.info(f"Capture initialized successfully: {frame.shape}")
+
+            # For video files, seek back to start after the test read
+            if self._is_file:
+                self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                total = int(self._cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                native_fps = self._cap.get(cv2.CAP_PROP_FPS)
+                logger.info(
+                    f"Video file: {frame.shape}  {total} frames @ {native_fps:.1f} fps"
+                )
+            else:
+                logger.info(f"Live source ready: {frame.shape}")
+
             return True
-            
+
         except Exception as e:
-            error_msg = f"Error initializing capture: {str(e)}"
-            logger.error(error_msg)
-            self.error_occurred.emit(error_msg)
+            msg = f"Error initialising capture: {e}"
+            logger.error(msg)
+            self.error_occurred.emit(msg)
             return False
-    
+
     def _configure_capture(self):
-        """Configure capture object properties."""
         try:
-            if self._cap and self._cap.isOpened():
-                # Set buffer size to reduce latency
-                self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                
-                # Set reasonable resolution for webcams
-                if isinstance(self.source, int):
-                    self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-                    self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-                
-                # Set FPS if supported
-                if self.fps_limit > 0:
-                    self._cap.set(cv2.CAP_PROP_FPS, self.fps_limit)
-                
-                # Log actual properties
-                width = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                height = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                fps = self._cap.get(cv2.CAP_PROP_FPS)
-                
-                logger.info(f"Capture properties: {width}x{height} @ {fps} FPS")
-                
+            if not self._cap or not self._cap.isOpened():
+                return
+
+            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+            if isinstance(self.source, int):
+                self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+                self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+
+            if self.fps_limit > 0 and not self._is_file:
+                self._cap.set(cv2.CAP_PROP_FPS, self.fps_limit)
+
+            w = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            h = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            fps = self._cap.get(cv2.CAP_PROP_FPS)
+            logger.info(f"Capture configured: {w}x{h} @ {fps:.1f} fps")
+
         except Exception as e:
-            logger.warning(f"Error configuring capture properties: {e}")
-    
+            logger.warning(f"Error configuring capture: {e}")
+
+    # ------------------------------------------------------------------
+    # Frame reading
+    # ------------------------------------------------------------------
+
     def _capture_frame(self) -> bool:
-        """
-        Capture and emit a single frame.
-        
-        Returns:
-            True if successful, False if failed
-        """
         try:
             if not self._cap or not self._cap.isOpened():
                 return False
-            
+
             ret, frame = self._cap.read()
-            
             if not ret or frame is None:
-                logger.warning("Failed to read frame")
                 return False
-            
-            # Emit the frame
+
             self.frame_ready.emit(frame)
-            
-            # Update statistics
             self._frame_count += 1
             self._update_fps_stats()
-            
             return True
-            
+
         except Exception as e:
-            logger.error(f"Error capturing frame: {e}")
+            logger.error(f"Error reading frame: {e}")
             return False
-    
+
     def _update_fps_stats(self):
-        """Update and emit FPS statistics."""
         try:
-            current_time = time.time()
-            
-            # Update FPS every second
-            if current_time - self._last_fps_update >= 1.0:
-                if self._start_time:
-                    elapsed = current_time - self._start_time
-                    if elapsed > 0:
-                        fps = self._frame_count / elapsed
-                        self.fps_updated.emit(fps)
-                        logger.debug(f"FPS: {fps:.1f}")
-                
-                self._last_fps_update = current_time
-                
+            now = time.time()
+            if now - self._last_fps_update >= 1.0 and self._start_time:
+                elapsed = now - self._start_time
+                if elapsed > 0:
+                    self.fps_updated.emit(self._frame_count / elapsed)
+                self._last_fps_update = now
         except Exception as e:
-            logger.error(f"Error updating FPS stats: {e}")
-    
+            logger.error(f"FPS stats error: {e}")
+
+    # ------------------------------------------------------------------
+    # Reconnect (live sources only)
+    # ------------------------------------------------------------------
+
     def _handle_capture_failure(self) -> bool:
-        """
-        Handle capture failure with reconnection attempts.
-        
-        Returns:
-            True if reconnection successful, False if giving up
-        """
-        logger.warning("Capture failure detected, attempting reconnection...")
-        self.error_occurred.emit("Camera connection lost - attempting to reconnect...")
-        
+        logger.warning("Live source lost — attempting reconnect…")
+        self.error_occurred.emit("Camera lost — retrying…")
+
         for attempt in range(1, self._max_reconnect_attempts + 1):
             if self._stop_event.is_set():
                 return False
-            
-            logger.info(f"Reconnection attempt {attempt}/{self._max_reconnect_attempts}")
-            
-            # Clean up current capture
+
+            logger.info(f"Reconnect attempt {attempt}/{self._max_reconnect_attempts}")
             self._cleanup_capture()
-            
-            # Wait before retry
             time.sleep(self._reconnect_delay)
-            
-            # Try to reinitialize
+
             if self._initialize_capture():
-                logger.info("Reconnection successful")
-                self.error_occurred.emit("")  # Clear error message
+                logger.info("Reconnect successful")
+                self.error_occurred.emit("")   # clear banner
                 return True
-            
-            # Exponential backoff for retry delay
+
             self._reconnect_delay = min(self._reconnect_delay * 2, 10.0)
-        
-        # All reconnection attempts failed
-        error_msg = f"Failed to reconnect to {self.source} after {self._max_reconnect_attempts} attempts"
-        logger.error(error_msg)
-        self.error_occurred.emit(error_msg)
+
+        msg = f"Failed to reconnect to {self.source} after {self._max_reconnect_attempts} attempts"
+        logger.error(msg)
+        self.error_occurred.emit(msg)
         return False
-    
+
+    # ------------------------------------------------------------------
+    # Cleanup
+    # ------------------------------------------------------------------
+
     def _cleanup_capture(self):
-        """Clean up the capture object."""
         try:
             if self._cap:
                 self._cap.release()
                 self._cap = None
-                
         except Exception as e:
-            logger.error(f"Error cleaning up capture: {e}")
-    
+            logger.error(f"Cleanup capture error: {e}")
+
     def _cleanup(self):
-        """Clean up resources on thread exit."""
-        try:
-            self._cleanup_capture()
-            logger.debug("Capture thread cleanup completed")
-            
-        except Exception as e:
-            logger.error(f"Error during capture thread cleanup: {e}")
-    
+        self._cleanup_capture()
+        logger.debug("CaptureThread cleanup done")
+
+    # ------------------------------------------------------------------
+    # Info
+    # ------------------------------------------------------------------
+
     def get_source_info(self) -> dict:
-        """
-        Get information about the current source.
-        
-        Returns:
-            Dict with source information
-        """
         info = {
-            'source': self.source,
-            'fps_limit': self.fps_limit,
-            'is_running': self._is_running,
-            'frame_count': self._frame_count
+            'source':      self.source,
+            'type':        'file' if self._is_file else 'live',
+            'fps_limit':   self.fps_limit,
+            'loop_video':  self.loop_video,
+            'is_running':  self._is_running,
+            'frame_count': self._frame_count,
         }
-        
         if self._cap and self._cap.isOpened():
             try:
                 info.update({
-                    'width': int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
-                    'height': int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
-                    'fps': self._cap.get(cv2.CAP_PROP_FPS),
-                    'backend': self._cap.getBackendName() if hasattr(self._cap, 'getBackendName') else 'Unknown'
+                    'width':   int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                    'height':  int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                    'fps':     self._cap.get(cv2.CAP_PROP_FPS),
                 })
+                if self._is_file:
+                    info['total_frames']   = int(self._cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    info['current_frame']  = int(self._cap.get(cv2.CAP_PROP_POS_FRAMES))
             except Exception as e:
-                logger.error(f"Error getting capture info: {e}")
-        
+                logger.error(f"get_source_info error: {e}")
         return info
