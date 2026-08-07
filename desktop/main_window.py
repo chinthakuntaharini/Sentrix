@@ -257,15 +257,40 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Watchlist", "Watchlist dialog not yet implemented")
     
     def _open_settings(self):
-        """Open the settings dialog."""
+        """Open the settings dialog and apply changed settings live."""
         try:
             from desktop.widgets.settings_dialog import SettingsDialog
             dialog = SettingsDialog(self.settings, self.db_manager, self)
             if dialog.exec() == SettingsDialog.DialogCode.Accepted:
-                # Settings were saved, we might need to apply some changes
-                pass
+                from desktop.settings import load_settings
+                self.settings = load_settings()
+                self._apply_settings_live()
         except ImportError:
             QMessageBox.information(self, "Settings", "Settings dialog not yet implemented")
+
+    def _apply_settings_live(self):
+        """Push updated settings to running threads and UI widgets without restarting feed."""
+        # Confidence threshold → DataPane row colouring
+        if hasattr(self, 'data_pane') and self.data_pane and hasattr(self.data_pane, 'set_confidence_threshold'):
+            self.data_pane.set_confidence_threshold(
+                self.settings.get('confidence_threshold', 0.5))
+
+        # Overlay mode → VideoPane
+        if hasattr(self, 'video_pane') and self.video_pane:
+            self.video_pane.set_overlay_mode(self.settings.get('overlay_mode', 'boxes'))
+
+        # DetectionThread settings (overlay mode, OCR, colour, make/model flags)
+        if self.detection_thread and self.detection_thread.isRunning():
+            self.detection_thread.settings = self.settings
+
+        # CaptureThread FPS limit — requires restart to take effect; notify user
+        if self.capture_thread and self.capture_thread.isRunning():
+            new_fps = self.settings.get('fps_limit', 30)
+            if new_fps != self.capture_thread.fps_limit:
+                self.status_bar.showMessage(
+                    f"FPS limit changed to {new_fps} — restart feed to apply", 4000)
+
+        logger.info("Live settings applied")
     
     def _show_about(self):
         """Show about dialog."""
@@ -279,6 +304,8 @@ class MainWindow(QMainWindow):
     
     def _init_pipeline_components(self):
         """Lazy-import and construct all AI pipeline components."""
+
+        # ── VehicleDetector (YOLOv8) ──────────────────────────────────
         try:
             from detection.vehicle_detector import VehicleDetector
             self._vehicle_detector = VehicleDetector(
@@ -286,8 +313,10 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.warning(f"VehicleDetector unavailable: {e}")
             self._vehicle_detector = None
-            self._raw_feed_mode = True
+            # Try auto-download with progress dialog (Req 11.7)
+            self._vehicle_detector = self._attempt_model_download()
 
+        # ── PlateDetector ─────────────────────────────────────────────
         try:
             from detection.plate_detector import PlateDetector
             self._plate_detector = PlateDetector()
@@ -295,6 +324,7 @@ class MainWindow(QMainWindow):
             logger.warning(f"PlateDetector unavailable: {e}")
             self._plate_detector = None
 
+        # ── OCR ───────────────────────────────────────────────────────
         try:
             from ocr.easyocr_reader import OCRReader
             self._ocr_reader = OCRReader() if self.settings.get('ocr_enabled', True) else None
@@ -302,6 +332,7 @@ class MainWindow(QMainWindow):
             logger.warning(f"OCRReader unavailable: {e}")
             self._ocr_reader = None
 
+        # ── Color classifier ──────────────────────────────────────────
         try:
             from classification.color_classifier import ColorClassifier
             self._color_classifier = ColorClassifier()
@@ -309,6 +340,7 @@ class MainWindow(QMainWindow):
             logger.warning(f"ColorClassifier unavailable: {e}")
             self._color_classifier = None
 
+        # ── Make/model classifier ─────────────────────────────────────
         try:
             from classification.make_model_classifier import MakeModelClassifier
             self._make_model_classifier = MakeModelClassifier()
@@ -316,12 +348,66 @@ class MainWindow(QMainWindow):
             logger.warning(f"MakeModelClassifier unavailable: {e}")
             self._make_model_classifier = None
 
+        # ── AlertEngine ───────────────────────────────────────────────
         try:
             from alerts.alert_engine import AlertEngine
             self._alert_engine = AlertEngine()
         except Exception as e:
             logger.warning(f"AlertEngine unavailable: {e}")
             self._alert_engine = None
+
+        # Show raw feed banner if model is unavailable (Req 11.8)
+        if self._vehicle_detector is None:
+            self._raw_feed_mode = True
+            if hasattr(self, 'video_pane') and self.video_pane:
+                self.video_pane.show_banner(
+                    "Raw feed mode — detection disabled (model unavailable)", "orange")
+
+    def _attempt_model_download(self):
+        """
+        Try to auto-download yolov8n.pt via Ultralytics.
+        Shows a progress dialog during download (Req 11.7).
+        Returns a VehicleDetector on success, None on failure (Req 11.8).
+        """
+        try:
+            from PyQt6.QtWidgets import QProgressDialog
+            from PyQt6.QtCore import Qt
+
+            progress = QProgressDialog(
+                "YOLOv8 model not found.\nDownloading yolov8n.pt…",
+                "Cancel", 0, 0, self
+            )
+            progress.setWindowTitle("Downloading Model")
+            progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+            progress.setMinimumDuration(0)
+            progress.setValue(0)
+            progress.show()
+
+            # Process events so the dialog renders before blocking download
+            from PyQt6.QtWidgets import QApplication
+            QApplication.processEvents()
+
+            try:
+                from ultralytics import YOLO
+                YOLO('yolov8n.pt')   # triggers auto-download
+                progress.close()
+
+                from detection.vehicle_detector import VehicleDetector
+                return VehicleDetector(
+                    confidence_threshold=self.settings.get('confidence_threshold', 0.5))
+            except Exception as dl_err:
+                progress.close()
+                logger.error(f"Model download failed: {dl_err}")
+                QMessageBox.warning(
+                    self, "Model Download Failed",
+                    f"Could not download YOLOv8 model:\n{dl_err}\n\n"
+                    "The app will run in raw feed mode (no detection)."
+                )
+                return None
+
+        except Exception as e:
+            logger.error(f"_attempt_model_download error: {e}")
+            return None
 
     def start_feed(self, source: str):
         """Start the camera feed and detection pipeline."""

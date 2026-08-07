@@ -8,104 +8,148 @@ and UI initialization.
 import logging
 import sys
 from typing import Optional
-from PyQt6.QtWidgets import QApplication, QMessageBox
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtWidgets import QApplication, QMessageBox, QProgressDialog
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal, Qt
 
 from desktop.settings import load_settings, AppSettings
 from desktop.auth.login_window import LoginWindow
 
 logger = logging.getLogger(__name__)
 
+
 class SentrixApp(QObject):
     """
     Main application coordinator.
-    
-    Handles the bootstrap sequence:
+
+    Bootstrap sequence:
     1. Load settings
     2. Show login window
-    3. Initialize database and AI components
-    4. Show main window
+    3. Init database (with retry if Local is down)
+    4. Show main window + start SyncChecker
     """
-    
-    # Signals
+
     session_expired = pyqtSignal()
-    
+
     def __init__(self, qt_app: QApplication):
         super().__init__()
         self.qt_app = qt_app
         self.settings: AppSettings = load_settings()
         self.auth_tokens: Optional[dict] = None
-        
-        # Components that will be initialized after login
+
         self.db_manager = None
         self.main_window = None
         self.login_window = None
-        
-        # Start the authentication flow
+        self.sync_checker = None
+
+        # DynamoDB Local retry timer (Req 11.3)
+        self._db_retry_timer: Optional[QTimer] = None
+
         self._show_login()
-    
+
+    # ------------------------------------------------------------------
+    # Login
+    # ------------------------------------------------------------------
+
     def _show_login(self):
-        """Show the login window and start authentication."""
+        """Show the login window."""
         try:
-            # Import here to avoid circular imports
             from desktop.auth.login_window import LoginWindow
-            
             self.login_window = LoginWindow(self.settings)
             self.login_window.login_successful.connect(self._on_login_successful)
             self.login_window.show()
-            
         except ImportError as e:
             logger.error(f"Failed to import LoginWindow: {e}")
             self._show_error("Failed to load authentication components")
             sys.exit(1)
-    
+
     def _on_login_successful(self, auth_tokens: dict):
-        """Handle successful login and initialize the main application."""
+        """Handle successful login."""
         logger.info(f"Login successful for user: {auth_tokens.get('username', 'unknown')}")
         self.auth_tokens = auth_tokens
-        
-        # Hide login window
+
         if self.login_window:
             self.login_window.hide()
-        
+
         try:
             self._initialize_database()
-            self._initialize_components()
             self._show_main_window()
-            
         except Exception as e:
             logger.error(f"Failed to initialize application: {e}", exc_info=True)
-            self._show_error(f"Failed to initialize application: {str(e)}")
+            self._show_error(f"Failed to initialize application:\n{e}")
             sys.exit(1)
-    
+
+    # ------------------------------------------------------------------
+    # Database
+    # ------------------------------------------------------------------
+
     def _initialize_database(self):
-        """Initialize the DynamoDB manager and ensure tables exist."""
+        """Init DynamoDB manager and ensure tables. Shows retry dialog if Local is down."""
         try:
-            # Import here to avoid circular imports
             from database.dynamodb_manager import DynamoDBManager
-            
             self.db_manager = DynamoDBManager(
                 region=self.settings['aws_region'],
                 local_endpoint=f"http://localhost:{self.settings['dynamodb_local_port']}"
             )
-            
+            # Wire token auto-refresh (Task 19 / Req 11.5)
+            self.db_manager.set_token_refresh_callback(self._refresh_tokens)
             logger.info("DynamoDB manager initialized")
-            
-            # Try to ensure tables exist
-            # Note: This might fail if DynamoDB Local is not running - we'll handle that in the actual implementation
+            self._try_ensure_tables()
+        except ImportError:
+            logger.warning("DynamoDB manager not available")
+            self.db_manager = None
+
+    def _refresh_tokens(self):
+        """
+        Token refresh callback passed to DynamoDBManager.
+        Uses LoginWindow.refresh_session() to get new tokens.
+        Returns AuthTokens dict on success, None on failure.
+        """
+        if not self.login_window or not self.auth_tokens:
+            return None
+        refresh_token = self.auth_tokens.get('refresh_token')
+        if not refresh_token:
+            return None
+        new_tokens = self.login_window.refresh_session(refresh_token)
+        if new_tokens:
+            self.auth_tokens = new_tokens
+            logger.info("Tokens auto-refreshed successfully")
+        return new_tokens
+
+    def _try_ensure_tables(self):
+        """Try to create tables; on failure show warning and start 30-second retry."""
+        if not self.db_manager:
+            return
+        try:
             self.db_manager.ensure_tables_exist()
             logger.info("Database tables verified/created")
-            
-        except ImportError:
-            logger.warning("DynamoDB manager not yet implemented, using placeholder")
-            self.db_manager = None
-    
-    def _initialize_components(self):
-        """Initialize AI pipeline components (lazy — done inside MainWindow on first feed start)."""
-        logger.info("AI pipeline components will be initialised on first feed start")
+            # Stop retry timer if it was running
+            if self._db_retry_timer and self._db_retry_timer.isActive():
+                self._db_retry_timer.stop()
+        except Exception as e:
+            logger.warning(f"ensure_tables_exist failed: {e}")
+            # Show one-time modal warning
+            if not (self._db_retry_timer and self._db_retry_timer.isActive()):
+                QMessageBox.warning(
+                    None,
+                    "DynamoDB Local Unavailable",
+                    "Could not connect to DynamoDB Local.\n\n"
+                    "Detections will be buffered in memory until the connection\n"
+                    "is restored. Sentrix will retry every 30 seconds.\n\n"
+                    "To fix: start DynamoDB Local on port "
+                    f"{self.settings.get('dynamodb_local_port', 8000)}."
+                )
+                # Start 30-second retry timer (Req 11.3)
+                self._db_retry_timer = QTimer(self)
+                self._db_retry_timer.setInterval(30_000)
+                self._db_retry_timer.timeout.connect(self._try_ensure_tables)
+                self._db_retry_timer.start()
+
+    # ------------------------------------------------------------------
+    # Main window
+    # ------------------------------------------------------------------
 
     def _show_main_window(self):
-        """Create and show the main application window."""
+        """Create main window, wire SyncChecker, show."""
         try:
             from desktop.main_window import MainWindow
             from desktop.sync_checker import SyncChecker
@@ -116,11 +160,11 @@ class SentrixApp(QObject):
                 db_manager=self.db_manager
             )
 
-            # Wire session expiry
+            # Wire session expiry from LoginWindow
             if self.login_window:
                 self.login_window.session_expired.connect(self._on_session_expired)
 
-            # Wire SyncChecker
+            # SyncChecker
             if self.db_manager:
                 self.sync_checker = SyncChecker(
                     self.db_manager,
@@ -129,8 +173,6 @@ class SentrixApp(QObject):
                 self.sync_checker.status_changed.connect(
                     self.main_window.on_sync_status_changed)
                 self.sync_checker.start()
-            else:
-                self.sync_checker = None
 
             self.main_window.show()
             logger.info("Main window displayed")
@@ -138,37 +180,38 @@ class SentrixApp(QObject):
         except ImportError as e:
             logger.warning(f"Could not import MainWindow: {e}")
             self._show_info("Application initialised. Main window coming soon.")
-    
+
+    # ------------------------------------------------------------------
+    # Session expiry
+    # ------------------------------------------------------------------
+
     def _on_session_expired(self):
-        """Handle expired authentication session."""
+        """Handle expired auth session — hide main window, re-show login."""
         logger.warning("Authentication session expired")
 
-        # Stop sync checker
-        if hasattr(self, 'sync_checker') and self.sync_checker:
+        if self.sync_checker:
             self.sync_checker.stop()
 
-        # Hide main window
         if self.main_window:
             self.main_window.hide()
 
-        # Clear tokens
         self.auth_tokens = None
-
-        # Show login window again
         self._show_login()
-    
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
     def _show_error(self, message: str):
-        """Show an error dialog."""
-        msg_box = QMessageBox()
-        msg_box.setIcon(QMessageBox.Icon.Critical)
-        msg_box.setWindowTitle("Sentrix Error")
-        msg_box.setText(message)
-        msg_box.exec()
-    
+        msg = QMessageBox()
+        msg.setIcon(QMessageBox.Icon.Critical)
+        msg.setWindowTitle("Sentrix Error")
+        msg.setText(message)
+        msg.exec()
+
     def _show_info(self, message: str):
-        """Show an info dialog."""
-        msg_box = QMessageBox()
-        msg_box.setIcon(QMessageBox.Icon.Information)
-        msg_box.setWindowTitle("Sentrix")
-        msg_box.setText(message)
-        msg_box.exec()
+        msg = QMessageBox()
+        msg.setIcon(QMessageBox.Icon.Information)
+        msg.setWindowTitle("Sentrix")
+        msg.setText(message)
+        msg.exec()

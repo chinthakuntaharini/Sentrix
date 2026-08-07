@@ -5,6 +5,7 @@ Displays the live video feed with detection overlays.
 """
 
 import logging
+import time
 import numpy as np
 from typing import Optional
 from PyQt6.QtWidgets import QWidget, QLabel, QVBoxLayout, QHBoxLayout
@@ -20,11 +21,14 @@ class VideoPane(QWidget):
     
     def __init__(self, parent=None):
         super().__init__(parent)
-        
+
         self.current_frame = None
         self.fps_counter = 0
-        self.overlay_mode = "boxes"  # "boxes", "minimal", "off"
-        
+        self.overlay_mode = "boxes"
+
+        # Real FPS tracking
+        self._fps_timestamps: list = []
+
         self._setup_ui()
     
     def _setup_ui(self):
@@ -109,11 +113,13 @@ class VideoPane(QWidget):
             
             self.video_label.setPixmap(scaled_pixmap)
             self.current_frame = annotated_frame
-            
-            # Update FPS counter (simplified)
-            self.fps_counter += 1
-            if self.fps_counter % 30 == 0:  # Update every 30 frames
-                self.fps_label.setText(f"FPS: ~{30}")
+
+            # Real FPS tracking — sliding 2-second window
+            now = time.monotonic()
+            self._fps_timestamps.append(now)
+            self._fps_timestamps = [t for t in self._fps_timestamps if now - t <= 2.0]
+            fps = len(self._fps_timestamps) / 2.0
+            self.fps_label.setText(f"FPS: {fps:.1f}")
             
             logger.debug(f"Updated video frame: {width}x{height}")
             

@@ -28,20 +28,32 @@ class DynamoDBManager:
         self._last_connectivity_check = 0
         self._connectivity_cache_duration = 5  # seconds
         self._is_online_cached = False
-        
+
         # In-memory buffer for when DynamoDB Local is unreachable
         self._buffer = []
         self._buffer_max_size = 100
-        
+
         # Table names
         self.detections_table_name = "Sentrix-detections"
         self.watchlist_table_name = "Sentrix-watchlist"
         self.alerts_table_name = "Sentrix-alerts"
-        
+
+        # Token refresh callback — set by SentrixApp after login
+        # Signature: () -> dict | None   (returns fresh AuthTokens or None on failure)
+        self._token_refresh_callback = None
+
         # Initialize boto3 resources
         self._init_clients()
-        
+
         logger.info(f"DynamoDB Manager initialized (region: {region}, local: {local_endpoint})")
+
+    def set_token_refresh_callback(self, callback) -> None:
+        """
+        Register a callable that will be invoked when an AWS call returns
+        ExpiredTokenException.  The callback should return fresh AuthTokens
+        or None if refresh fails (triggering session expiry).
+        """
+        self._token_refresh_callback = callback
     
     def _init_clients(self):
         """Initialize boto3 DynamoDB clients for both local and cloud."""
@@ -99,6 +111,26 @@ class DynamoDBManager:
             return self.cloud_dynamodb
         else:
             return self.local_dynamodb
+
+    def _call_with_token_refresh(self, fn):
+        """
+        Call fn().  If AWS raises ExpiredTokenException, attempt one token
+        refresh via the registered callback, reinitialise boto3 clients with
+        the new credentials, then retry fn() once.
+        """
+        try:
+            return fn()
+        except ClientError as e:
+            code = e.response.get('Error', {}).get('Code', '')
+            if code in ('ExpiredTokenException', 'ExpiredToken', 'TokenExpiredException'):
+                logger.info("AWS token expired — attempting refresh")
+                if self._token_refresh_callback:
+                    new_tokens = self._token_refresh_callback()
+                    if new_tokens:
+                        self._init_clients()   # boto3 re-reads env / credential chain
+                        return fn()            # one retry
+                # Refresh failed or no callback — re-raise so caller knows
+            raise
     
     def ensure_tables_exist(self):
         """
