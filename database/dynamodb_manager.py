@@ -102,240 +102,349 @@ class DynamoDBManager:
     
     def ensure_tables_exist(self):
         """
-        Create all required DynamoDB tables if they don't exist.
-        
-        This is a placeholder implementation. In the full version, this would
-        create the actual table schemas with proper indices.
+        Create all required DynamoDB tables if they don't already exist.
+        ResourceInUseException is treated as a no-op.
         """
         try:
             dynamodb = self._get_active_dynamodb()
             if not dynamodb:
-                logger.warning("No DynamoDB client available")
+                logger.warning("No DynamoDB client available for ensure_tables_exist")
                 return
-            
-            # In a real implementation, we would create tables here
-            logger.info("Table creation placeholder - tables would be created here")
-            
+
+            existing = {t.name for t in dynamodb.tables.all()}
+
+            # ── Sentrix-detections ─────────────────────────────────────
+            if self.detections_table_name not in existing:
+                try:
+                    dynamodb.create_table(
+                        TableName=self.detections_table_name,
+                        KeySchema=[
+                            {'AttributeName': 'detection_id', 'KeyType': 'HASH'},
+                            {'AttributeName': 'timestamp',    'KeyType': 'RANGE'},
+                        ],
+                        AttributeDefinitions=[
+                            {'AttributeName': 'detection_id',  'AttributeType': 'S'},
+                            {'AttributeName': 'timestamp',     'AttributeType': 'S'},
+                            {'AttributeName': 'plate_number',  'AttributeType': 'S'},
+                            {'AttributeName': 'synced',        'AttributeType': 'S'},
+                        ],
+                        GlobalSecondaryIndexes=[
+                            {
+                                'IndexName': 'PlateIndex',
+                                'KeySchema': [
+                                    {'AttributeName': 'plate_number', 'KeyType': 'HASH'},
+                                    {'AttributeName': 'timestamp',    'KeyType': 'RANGE'},
+                                ],
+                                'Projection': {'ProjectionType': 'ALL'},
+                                'ProvisionedThroughput': {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
+                            },
+                            {
+                                'IndexName': 'SyncIndex',
+                                'KeySchema': [
+                                    {'AttributeName': 'synced',    'KeyType': 'HASH'},
+                                    {'AttributeName': 'timestamp', 'KeyType': 'RANGE'},
+                                ],
+                                'Projection': {'ProjectionType': 'ALL'},
+                                'ProvisionedThroughput': {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
+                            },
+                        ],
+                        ProvisionedThroughput={'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
+                    )
+                    logger.info(f"Created table: {self.detections_table_name}")
+                except ClientError as e:
+                    if e.response['Error']['Code'] != 'ResourceInUseException':
+                        raise
+
+            # ── Sentrix-watchlist ──────────────────────────────────────
+            if self.watchlist_table_name not in existing:
+                try:
+                    dynamodb.create_table(
+                        TableName=self.watchlist_table_name,
+                        KeySchema=[{'AttributeName': 'entry_id', 'KeyType': 'HASH'}],
+                        AttributeDefinitions=[{'AttributeName': 'entry_id', 'AttributeType': 'S'}],
+                        ProvisionedThroughput={'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
+                    )
+                    logger.info(f"Created table: {self.watchlist_table_name}")
+                except ClientError as e:
+                    if e.response['Error']['Code'] != 'ResourceInUseException':
+                        raise
+
+            # ── Sentrix-alerts ─────────────────────────────────────────
+            if self.alerts_table_name not in existing:
+                try:
+                    dynamodb.create_table(
+                        TableName=self.alerts_table_name,
+                        KeySchema=[
+                            {'AttributeName': 'alert_id',  'KeyType': 'HASH'},
+                            {'AttributeName': 'timestamp', 'KeyType': 'RANGE'},
+                        ],
+                        AttributeDefinitions=[
+                            {'AttributeName': 'alert_id',  'AttributeType': 'S'},
+                            {'AttributeName': 'timestamp', 'AttributeType': 'S'},
+                        ],
+                        ProvisionedThroughput={'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
+                    )
+                    logger.info(f"Created table: {self.alerts_table_name}")
+                except ClientError as e:
+                    if e.response['Error']['Code'] != 'ResourceInUseException':
+                        raise
+
+            logger.info("All DynamoDB tables verified/created")
+
         except Exception as e:
             logger.error(f"Error ensuring tables exist: {e}")
-            # In the full implementation, this would trigger retry logic
+            raise
     
     def save_detection(self, data: Dict[str, Any]) -> str:
         """
-        Save a detection record to the database.
-        
-        Args:
-            data: Detection data dict
-            
-        Returns:
-            The assigned detection_id
+        Save a detection record to the active DynamoDB endpoint.
+
+        Returns the assigned detection_id.
         """
-        # Assign UUID if not present
         if 'detection_id' not in data or not data['detection_id']:
             data['detection_id'] = str(uuid.uuid4())
-        
-        # Set sync status
-        data['synced'] = self.is_online()
-        
+
+        online = self.is_online()
+        data['synced'] = online
+
+        # Serialise — DynamoDB cannot store Python float NaN or native bool via put_item
+        item = self._serialise(data)
+
         try:
-            # This is a placeholder - real implementation would save to DynamoDB
-            logger.info(f"Saving detection {data['detection_id']} (placeholder)")
-            
-            # Add to buffer if local DB is not available
-            if not self.is_online():
-                if len(self._buffer) >= self._buffer_max_size:
-                    self._buffer.pop(0)  # Remove oldest
-                self._buffer.append(data.copy())
-            
-            return data['detection_id']
-            
+            dynamodb = self._get_active_dynamodb()
+            if dynamodb:
+                table = dynamodb.Table(self.detections_table_name)
+                table.put_item(Item=item)
+                logger.debug(f"Saved detection {data['detection_id']} ({'cloud' if online else 'local'})")
+            else:
+                raise RuntimeError("No DynamoDB client")
         except Exception as e:
-            logger.error(f"Error saving detection: {e}")
-            # Add to buffer as fallback
-            if len(self._buffer) < self._buffer_max_size:
-                self._buffer.append(data.copy())
-            return data['detection_id']
-    
+            logger.error(f"Error saving detection to DynamoDB: {e}")
+            # Fall back to in-memory buffer
+            if len(self._buffer) >= self._buffer_max_size:
+                self._buffer.pop(0)
+            self._buffer.append(data.copy())
+
+        return data['detection_id']
+
     def get_recent_detections(self, limit: int = 100) -> List[Dict[str, Any]]:
-        """
-        Get recent detection records.
-        
-        Args:
-            limit: Maximum number of records to return
-            
-        Returns:
-            List of detection records
-        """
+        """Return the most recent detection records."""
         try:
-            # Placeholder implementation
-            logger.debug(f"Getting recent detections (limit: {limit}) - placeholder")
-            
-            # Return buffered items for now
-            return self._buffer[-limit:] if self._buffer else []
-            
+            dynamodb = self._get_active_dynamodb()
+            if dynamodb:
+                table = dynamodb.Table(self.detections_table_name)
+                response = table.scan(Limit=limit)
+                items = response.get('Items', [])
+                # Sort newest first
+                items.sort(key=lambda x: x.get('timestamp', ''), reverse=True)
+                return items[:limit]
         except Exception as e:
             logger.error(f"Error getting recent detections: {e}")
-            return []
-    
+
+        # Fallback to buffer
+        return list(reversed(self._buffer))[:limit]
+
     def search_detections(self, query: str) -> List[Dict[str, Any]]:
-        """
-        Search detection records by plate number.
-        
-        Args:
-            query: Plate number to search for
-            
-        Returns:
-            List of matching detection records
-        """
+        """Search detection records by plate number (case-insensitive prefix)."""
         try:
-            # Placeholder implementation
-            query_upper = query.upper()
-            matches = [
-                item for item in self._buffer 
-                if item.get('plate_number', '').upper() == query_upper
-            ]
-            logger.debug(f"Search for '{query}' found {len(matches)} results (placeholder)")
-            return matches
-            
+            from boto3.dynamodb.conditions import Key
+            dynamodb = self._get_active_dynamodb()
+            if dynamodb:
+                table = dynamodb.Table(self.detections_table_name)
+                response = table.query(
+                    IndexName='PlateIndex',
+                    KeyConditionExpression=Key('plate_number').eq(query.upper())
+                )
+                return response.get('Items', [])
         except Exception as e:
             logger.error(f"Error searching detections: {e}")
-            return []
-    
+
+        # Fallback to buffer
+        q = query.upper()
+        return [d for d in self._buffer if str(d.get('plate_number', '')).upper() == q]
+
     def get_watchlist(self) -> List[Dict[str, Any]]:
-        """
-        Get all watchlist entries.
-        
-        Returns:
-            List of WatchlistEntry dicts
-        """
+        """Return all watchlist entries."""
         try:
-            # Placeholder implementation
-            logger.debug("Getting watchlist - placeholder")
-            return []
-            
+            dynamodb = self._get_active_dynamodb()
+            if dynamodb:
+                table = dynamodb.Table(self.watchlist_table_name)
+                response = table.scan()
+                return response.get('Items', [])
         except Exception as e:
             logger.error(f"Error getting watchlist: {e}")
-            return []
-    
+        return []
+
     def save_watchlist_entry(self, entry: Dict[str, Any]) -> str:
-        """
-        Save a watchlist entry.
-        
-        Args:
-            entry: WatchlistEntry dict
-            
-        Returns:
-            The assigned entry_id
-        """
+        """Sanitise and save a watchlist entry. Returns entry_id."""
+        if 'entry_id' not in entry or not entry['entry_id']:
+            entry['entry_id'] = str(uuid.uuid4())
+
+        # Sanitise plate
+        if 'plate_number' in entry:
+            plate = ''.join(c for c in str(entry['plate_number']).upper() if c.isalnum())[:12]
+            entry['plate_number'] = plate
+
+        from datetime import datetime, timezone
+        entry.setdefault('created_at', datetime.now(timezone.utc).isoformat())
+
         try:
-            if 'entry_id' not in entry:
-                entry['entry_id'] = str(uuid.uuid4())
-            
-            # Sanitize plate number
-            if 'plate_number' in entry:
-                plate = entry['plate_number'].upper()
-                # Remove non-alphanumeric and limit length
-                plate = ''.join(c for c in plate if c.isalnum())[:12]
-                entry['plate_number'] = plate
-            
-            logger.info(f"Saving watchlist entry {entry['entry_id']} - placeholder")
-            return entry['entry_id']
-            
+            dynamodb = self._get_active_dynamodb()
+            if dynamodb:
+                table = dynamodb.Table(self.watchlist_table_name)
+                table.put_item(Item=self._serialise(entry))
+                logger.info(f"Saved watchlist entry {entry['entry_id']}")
         except Exception as e:
             logger.error(f"Error saving watchlist entry: {e}")
-            return entry.get('entry_id', str(uuid.uuid4()))
-    
+
+        return entry['entry_id']
+
     def delete_watchlist_entry(self, entry_id: str):
-        """
-        Delete a watchlist entry.
-        
-        Args:
-            entry_id: ID of the entry to delete
-        """
+        """Delete a watchlist entry by ID."""
         try:
-            logger.info(f"Deleting watchlist entry {entry_id} - placeholder")
-            
+            dynamodb = self._get_active_dynamodb()
+            if dynamodb:
+                table = dynamodb.Table(self.watchlist_table_name)
+                table.delete_item(Key={'entry_id': entry_id})
+                logger.info(f"Deleted watchlist entry {entry_id}")
         except Exception as e:
             logger.error(f"Error deleting watchlist entry: {e}")
-    
+
     def save_alert(self, detection_id: str, alert_type: str, message: str) -> str:
-        """
-        Save an alert record.
-        
-        Args:
-            detection_id: ID of the associated detection
-            alert_type: Type of alert (e.g., "watchlist_hit")
-            message: Alert message
-            
-        Returns:
-            The assigned alert_id
-        """
+        """Create and save an alert record. Returns alert_id."""
+        from datetime import datetime, timezone
+
+        alert_id = str(uuid.uuid4())
+        record = {
+            'alert_id':     alert_id,
+            'timestamp':    datetime.now(timezone.utc).isoformat(),
+            'detection_id': detection_id,
+            'alert_type':   alert_type,
+            'severity':     'high' if alert_type == 'watchlist_hit' else 'medium',
+            'message':      message,
+            'is_resolved':  False,
+            'synced':       self.is_online(),
+        }
         try:
-            alert_id = str(uuid.uuid4())
-            logger.info(f"Saving alert {alert_id} for detection {detection_id} - placeholder")
-            return alert_id
-            
+            dynamodb = self._get_active_dynamodb()
+            if dynamodb:
+                table = dynamodb.Table(self.alerts_table_name)
+                table.put_item(Item=self._serialise(record))
+                logger.debug(f"Saved alert {alert_id}")
         except Exception as e:
             logger.error(f"Error saving alert: {e}")
-            return str(uuid.uuid4())
-    
+
+        return alert_id
+
     def sync_to_cloud(self) -> Tuple[int, int]:
         """
-        Sync unsynced records from local to cloud DynamoDB.
-        
-        Returns:
-            Tuple of (synced_count, failed_count)
+        Sync unsynced local records to AWS DynamoDB.
+        Returns (synced_count, failed_count).
         """
         if not self.is_online():
             logger.warning("Cannot sync: offline")
             return (0, 0)
-        
+
+        synced_count = 0
+        failed_count = 0
+
         try:
-            # Placeholder implementation
-            synced_count = len([item for item in self._buffer if not item.get('synced', True)])
-            failed_count = 0
-            
-            logger.info(f"Sync placeholder: {synced_count} records would be synced")
-            
-            # Mark buffer items as synced
-            for item in self._buffer:
-                item['synced'] = True
-            
-            return (synced_count, failed_count)
-            
+            local_db = self.local_dynamodb
+            cloud_db = self.cloud_dynamodb
+            if not local_db or not cloud_db:
+                return (0, 0)
+
+            from boto3.dynamodb.conditions import Attr
+
+            local_table = local_db.Table(self.detections_table_name)
+            cloud_table = cloud_db.Table(self.detections_table_name)
+
+            response = local_table.scan(
+                FilterExpression=Attr('synced').eq(False)
+            )
+            unsynced = response.get('Items', [])
+
+            # Batch in groups of 25 (DynamoDB BatchWrite limit)
+            for i in range(0, len(unsynced), 25):
+                batch = unsynced[i:i + 25]
+                try:
+                    with cloud_table.batch_writer() as bw:
+                        for item in batch:
+                            bw.put_item(Item=item)
+
+                    # Mark as synced in local table
+                    for item in batch:
+                        local_table.update_item(
+                            Key={
+                                'detection_id': item['detection_id'],
+                                'timestamp':    item['timestamp'],
+                            },
+                            UpdateExpression='SET synced = :t',
+                            ExpressionAttributeValues={':t': True},
+                        )
+                    synced_count += len(batch)
+                except Exception as e:
+                    logger.error(f"Batch sync error: {e}")
+                    failed_count += len(batch)
+
+            logger.info(f"Sync complete: {synced_count} synced, {failed_count} failed")
+
         except Exception as e:
-            logger.error(f"Error during sync: {e}")
-            return (0, len(self._buffer))
+            logger.error(f"sync_to_cloud error: {e}")
+            failed_count += 1
+
+        return (synced_count, failed_count)
     
     def export_csv(self, file_path: str) -> bool:
-        """
-        Export all detection records to CSV.
-        
-        Args:
-            file_path: Path to save the CSV file
-            
-        Returns:
-            True if successful, False otherwise
-        """
+        """Export all detection records to CSV. Returns True on success."""
         try:
-            detections = self.get_recent_detections(limit=10000)  # Get all
-            
+            detections = self.get_recent_detections(limit=10000)
+
             if not detections:
                 logger.warning("No detections to export")
                 return False
-            
+
             with open(file_path, 'w', newline='', encoding='utf-8') as csvfile:
-                fieldnames = ['timestamp', 'detection_id', 'plate_number', 'vehicle_type', 
-                             'color', 'make', 'model', 'confidence', 'camera_source']
+                fieldnames = ['timestamp', 'detection_id', 'plate_number', 'vehicle_type',
+                              'color', 'make', 'model', 'confidence', 'camera_source']
                 writer = csv.DictWriter(csvfile, fieldnames=fieldnames, extrasaction='ignore')
-                
                 writer.writeheader()
                 for detection in detections:
                     writer.writerow(detection)
-            
+
             logger.info(f"Exported {len(detections)} detections to {file_path}")
             return True
-            
+
         except Exception as e:
             logger.error(f"Error exporting CSV: {e}")
             return False
+
+    # ------------------------------------------------------------------
+    # Serialisation helper
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _serialise(data: dict) -> dict:
+        """
+        Convert a dict to a DynamoDB-safe form.
+        - Strips None values
+        - Converts float NaN/Inf to None (then stripped)
+        - Converts float to Decimal for DynamoDB compatibility
+        """
+        import math
+        from decimal import Decimal
+
+        def _clean(v):
+            if v is None:
+                return None
+            if isinstance(v, float):
+                if math.isnan(v) or math.isinf(v):
+                    return None
+                return Decimal(str(round(v, 6)))
+            if isinstance(v, dict):
+                return {k: _clean(val) for k, val in v.items() if _clean(val) is not None}
+            if isinstance(v, list):
+                return [_clean(i) for i in v if _clean(i) is not None]
+            return v
+
+        return {k: _clean(val) for k, val in data.items() if _clean(val) is not None}

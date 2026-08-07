@@ -31,7 +31,7 @@ class VideoPane(QWidget):
         """Set up the video pane UI."""
         layout = QVBoxLayout()
         self.setLayout(layout)
-        
+
         # Main video display label
         self.video_label = QLabel()
         self.video_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -46,29 +46,29 @@ class VideoPane(QWidget):
         """)
         self.video_label.setMinimumSize(640, 480)
         self.video_label.setScaledContents(False)
-        
-        # Initially show placeholder
-        self.show_placeholder("No camera feed active")
-        
+
         layout.addWidget(self.video_label)
-        
+
         # Status bar with FPS and connection info
         status_layout = QHBoxLayout()
-        
+
         self.fps_label = QLabel("FPS: --")
         self.fps_label.setFont(QFont("Arial", 10))
         self.fps_label.setStyleSheet("color: #666666; padding: 2px;")
-        
+
         self.status_label = QLabel("Status: Ready")
         self.status_label.setFont(QFont("Arial", 10))
         self.status_label.setStyleSheet("color: #666666; padding: 2px;")
-        
+
         status_layout.addWidget(self.fps_label)
         status_layout.addStretch()
         status_layout.addWidget(self.status_label)
-        
+
         layout.addLayout(status_layout)
-        
+
+        # Show placeholder after all widgets exist
+        self.show_placeholder("No camera feed active")
+
         logger.debug("Video pane UI initialized")
     
     @pyqtSlot(object)

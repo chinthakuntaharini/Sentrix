@@ -8,8 +8,8 @@ The primary interface for the Sentrix desktop application featuring:
 """
 
 import logging
-from typing import Optional, Dict, Any
-from PyQt6.QtWidgets import (QMainWindow, QWidget, QHBoxLayout, QMenuBar, 
+from typing import Optional, Dict, Any, Union
+from PyQt6.QtWidgets import (QMainWindow, QWidget, QHBoxLayout, QMenuBar,
                              QMenu, QMessageBox, QSystemTrayIcon, QStatusBar,
                              QLabel, QSplitter, QInputDialog, QFileDialog)
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -38,6 +38,9 @@ class MainWindow(QMainWindow):
         # Thread references
         self.capture_thread = None
         self.detection_thread = None
+
+        # Raw-feed mode (detection disabled when model unavailable)
+        self._raw_feed_mode = False
         
         # UI components
         self.video_pane = None
@@ -102,12 +105,14 @@ class MainWindow(QMainWindow):
             return placeholder
     
     def _create_data_pane(self) -> QWidget:
-        """Create the data pane placeholder."""
+        """Create the data pane."""
         try:
             from desktop.widgets.data_pane import DataPane
-            return DataPane(self.db_manager)
+            return DataPane(
+                self.db_manager,
+                confidence_threshold=self.settings.get('confidence_threshold', 0.5)
+            )
         except ImportError:
-            # Placeholder widget
             placeholder = QLabel("Detection Data Table\n\n[Data pane implementation coming soon]")
             placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
             placeholder.setStyleSheet("""
@@ -272,47 +277,159 @@ class MainWindow(QMainWindow):
         """
         QMessageBox.about(self, "About Sentrix", about_text)
     
-    def start_feed(self, source: str):
-        """
-        Start the camera feed and detection pipeline.
-        
-        Args:
-            source: Camera source (webcam index, RTSP URL, or file path)
-        """
+    def _init_pipeline_components(self):
+        """Lazy-import and construct all AI pipeline components."""
         try:
-            logger.info(f"Starting feed with source: {source}")
-            
-            # Stop any existing feed
-            self.stop_feed()
-            
-            # In the full implementation, we would create and start capture and detection threads
-            # For now, just update the status
-            self.status_bar.showMessage(f"Feed started: {source} (placeholder)")
-            
-            # TODO: Create and start CaptureThread and DetectionThread
-            # self.capture_thread = CaptureThread(source, self.settings['fps_limit'])
-            # self.detection_thread = DetectionThread(...)
-            # Connect signals and start threads
-            
+            from detection.vehicle_detector import VehicleDetector
+            self._vehicle_detector = VehicleDetector(
+                confidence_threshold=self.settings.get('confidence_threshold', 0.5))
         except Exception as e:
-            logger.error(f"Error starting feed: {e}")
-            QMessageBox.critical(self, "Error", f"Failed to start feed:\n{str(e)}")
-    
-    def stop_feed(self):
-        """Stop the camera feed and detection pipeline."""
+            logger.warning(f"VehicleDetector unavailable: {e}")
+            self._vehicle_detector = None
+            self._raw_feed_mode = True
+
         try:
-            logger.info("Stopping feed")
-            
-            # TODO: Stop threads if they exist
-            # if self.capture_thread:
-            #     self.capture_thread.stop()
-            # if self.detection_thread:
-            #     self.detection_thread.stop()
-            
+            from detection.plate_detector import PlateDetector
+            self._plate_detector = PlateDetector()
+        except Exception as e:
+            logger.warning(f"PlateDetector unavailable: {e}")
+            self._plate_detector = None
+
+        try:
+            from ocr.easyocr_reader import OCRReader
+            self._ocr_reader = OCRReader() if self.settings.get('ocr_enabled', True) else None
+        except Exception as e:
+            logger.warning(f"OCRReader unavailable: {e}")
+            self._ocr_reader = None
+
+        try:
+            from classification.color_classifier import ColorClassifier
+            self._color_classifier = ColorClassifier()
+        except Exception as e:
+            logger.warning(f"ColorClassifier unavailable: {e}")
+            self._color_classifier = None
+
+        try:
+            from classification.make_model_classifier import MakeModelClassifier
+            self._make_model_classifier = MakeModelClassifier()
+        except Exception as e:
+            logger.warning(f"MakeModelClassifier unavailable: {e}")
+            self._make_model_classifier = None
+
+        try:
+            from alerts.alert_engine import AlertEngine
+            self._alert_engine = AlertEngine()
+        except Exception as e:
+            logger.warning(f"AlertEngine unavailable: {e}")
+            self._alert_engine = None
+
+    def start_feed(self, source: str):
+        """Start the camera feed and detection pipeline."""
+        try:
+            logger.info(f"Starting feed from: {source}")
+            self.stop_feed()
+
+            # Lazy-init pipeline on first use
+            if not hasattr(self, '_vehicle_detector'):
+                self._init_pipeline_components()
+
+            # ── CaptureThread ──────────────────────────────────────────
+            from desktop.threads.capture_thread import CaptureThread
+            cap_source: Any = source
+            try:
+                cap_source = int(source)          # webcam index
+            except (ValueError, TypeError):
+                pass                              # keep as string (RTSP / file)
+
+            self.capture_thread = CaptureThread(
+                cap_source, fps_limit=self.settings.get('fps_limit', 30))
+
+            # ── DetectionThread ────────────────────────────────────────
+            from desktop.threads.detection_thread import DetectionThread
+            self.detection_thread = DetectionThread(
+                db_manager            = self.db_manager,
+                alert_engine          = getattr(self, '_alert_engine', None),
+                vehicle_detector      = getattr(self, '_vehicle_detector', None),
+                plate_detector        = getattr(self, '_plate_detector', None),
+                ocr_reader            = getattr(self, '_ocr_reader', None),
+                color_classifier      = getattr(self, '_color_classifier', None),
+                make_model_classifier = getattr(self, '_make_model_classifier', None),
+                settings              = self.settings,
+            )
+            self.detection_thread.camera_source = str(source)
+
+            # ── Wire signals ───────────────────────────────────────────
+            # Capture → Detection
+            self.capture_thread.frame_ready.connect(
+                self.detection_thread.enqueue_frame, Qt.ConnectionType.QueuedConnection)
+
+            # Detection → UI
+            self.detection_thread.annotated_frame_ready.connect(
+                self.video_pane.update_frame, Qt.ConnectionType.QueuedConnection)
+            self.detection_thread.detection_saved.connect(
+                self.data_pane.append_detection, Qt.ConnectionType.QueuedConnection)
+            self.detection_thread.watchlist_hit.connect(
+                self.on_watchlist_hit, Qt.ConnectionType.QueuedConnection)
+            self.detection_thread.pipeline_error.connect(
+                lambda msg: logger.error(f"Pipeline error: {msg}"),
+                Qt.ConnectionType.QueuedConnection)
+
+            # Capture errors → banner
+            self.capture_thread.error_occurred.connect(
+                self._on_capture_error, Qt.ConnectionType.QueuedConnection)
+
+            # ── Start threads ──────────────────────────────────────────
+            self.detection_thread.start()
+            self.capture_thread.start()
+
+            self.status_bar.showMessage(f"Feed active: {source}")
+            logger.info("Feed started successfully")
+
+        except Exception as e:
+            logger.error(f"Error starting feed: {e}", exc_info=True)
+            QMessageBox.critical(self, "Error", f"Failed to start feed:\n{str(e)}")
+
+    def stop_feed(self):
+        """Stop the camera feed and detection pipeline cleanly."""
+        try:
+            if self.capture_thread:
+                self.capture_thread.stop()
+                self.capture_thread = None
+
+            if self.detection_thread:
+                self.detection_thread.stop()
+                self.detection_thread = None
+
+            if hasattr(self, 'video_pane') and self.video_pane:
+                self.video_pane.show_placeholder("No feed")
+
             self.status_bar.showMessage("Feed stopped")
-            
+            logger.info("Feed stopped")
+
         except Exception as e:
             logger.error(f"Error stopping feed: {e}")
+
+    def _on_capture_error(self, message: str):
+        """Handle capture thread errors — show banner or error dialog."""
+        if not message:
+            # Empty string = error cleared (reconnected)
+            if hasattr(self, 'video_pane'):
+                self.video_pane.clear_banner()
+            return
+
+        logger.warning(f"Capture error: {message}")
+
+        if hasattr(self, 'video_pane'):
+            self.video_pane.show_banner(message, color="red")
+
+        # If all reconnects failed (message contains "after 3 attempts"), stop and prompt
+        if "after 3 attempts" in message or "could not be restored" in message.lower():
+            self.stop_feed()
+            QMessageBox.warning(
+                self, "Camera Lost",
+                "The camera feed could not be restored after 3 attempts.\n"
+                "Please select a new source from File → Camera Source."
+            )
     
     def on_watchlist_hit(self, alert: Dict[str, Any]):
         """

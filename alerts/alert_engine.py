@@ -9,8 +9,8 @@ from typing import Dict, List, Any, Optional, Callable
 from collections import defaultdict, deque
 import threading
 import smtplib
-from email.mime.text import MimeText
-from email.mime.multipart import MimeMultipart
+from email.mime.text import MIMEText as MimeText
+from email.mime.multipart import MIMEMultipart as MimeMultipart
 from pathlib import Path
 
 class AlertEngine:
@@ -502,6 +502,56 @@ class AlertEngine:
             'email_notifications': self.email_settings.get('enabled', False),
             'callbacks_registered': len(self.alert_callbacks)
         }
+
+    def check_watchlist(self, detection_data: Dict[str, Any],
+                        watchlist: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        Check whether a detection matches any watchlist entry.
+
+        Args:
+            detection_data: DetectionRecord dict (read-only; not mutated)
+            watchlist:      List of WatchlistEntry dicts (read-only; not mutated)
+
+        Returns:
+            Alert dict if a match is found, None otherwise.
+        """
+        plate = detection_data.get('plate_number')
+        if not plate or not str(plate).strip():
+            return None
+
+        if not watchlist:
+            return None
+
+        plate_upper = str(plate).upper().strip()
+
+        for entry in watchlist:
+            entry_plate = str(entry.get('plate_number', '')).upper().strip()
+            if not entry_plate:
+                continue
+
+            if plate_upper != entry_plate:
+                continue
+
+            # Plate matches — now check optional colour constraint
+            entry_color = str(entry.get('color', '')).strip()
+            if entry_color:
+                detection_color = str(detection_data.get('color', '')).strip()
+                if entry_color.lower() != detection_color.lower():
+                    continue   # Colour mismatch — keep looking
+
+            # Match found
+            return {
+                'type':           'watchlist_hit',
+                'severity':       'high',
+                'label':          entry.get('label', ''),
+                'plate':          plate_upper,
+                'color':          detection_data.get('color', ''),
+                'message':        f"{entry.get('label', 'Watchlist vehicle')} has arrived! Plate: {plate_upper}",
+                'timestamp':      datetime.now().isoformat(),
+                'detection_data': detection_data,   # original dict, not a copy
+            }
+
+        return None
 
 # Test function
 def test_alert_engine():

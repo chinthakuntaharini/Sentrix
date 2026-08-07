@@ -101,48 +101,59 @@ class SentrixApp(QObject):
             self.db_manager = None
     
     def _initialize_components(self):
-        """Initialize AI pipeline components."""
-        try:
-            # These components already exist in the project
-            # We'll import and initialize them when the actual implementations are available
-            logger.info("AI components would be initialized here")
-            
-        except Exception as e:
-            logger.warning(f"Some AI components not available: {e}")
-    
+        """Initialize AI pipeline components (lazy — done inside MainWindow on first feed start)."""
+        logger.info("AI pipeline components will be initialised on first feed start")
+
     def _show_main_window(self):
         """Create and show the main application window."""
         try:
-            # Import here to avoid circular imports  
             from desktop.main_window import MainWindow
-            
+            from desktop.sync_checker import SyncChecker
+
             self.main_window = MainWindow(
                 auth_tokens=self.auth_tokens,
                 settings=self.settings,
                 db_manager=self.db_manager
             )
-            
-            # Connect session expiry handling
-            self.session_expired.connect(self._on_session_expired)
-            
+
+            # Wire session expiry
+            if self.login_window:
+                self.login_window.session_expired.connect(self._on_session_expired)
+
+            # Wire SyncChecker
+            if self.db_manager:
+                self.sync_checker = SyncChecker(
+                    self.db_manager,
+                    interval_seconds=self.settings.get('sync_interval_seconds', 60)
+                )
+                self.sync_checker.status_changed.connect(
+                    self.main_window.on_sync_status_changed)
+                self.sync_checker.start()
+            else:
+                self.sync_checker = None
+
             self.main_window.show()
             logger.info("Main window displayed")
-            
-        except ImportError:
-            logger.warning("Main window not yet implemented, showing placeholder")
-            self._show_info("Application initialized successfully!\nMain window implementation coming soon.")
+
+        except ImportError as e:
+            logger.warning(f"Could not import MainWindow: {e}")
+            self._show_info("Application initialised. Main window coming soon.")
     
     def _on_session_expired(self):
         """Handle expired authentication session."""
         logger.warning("Authentication session expired")
-        
+
+        # Stop sync checker
+        if hasattr(self, 'sync_checker') and self.sync_checker:
+            self.sync_checker.stop()
+
         # Hide main window
         if self.main_window:
             self.main_window.hide()
-        
+
         # Clear tokens
         self.auth_tokens = None
-        
+
         # Show login window again
         self._show_login()
     
