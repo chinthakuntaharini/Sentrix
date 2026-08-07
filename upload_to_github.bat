@@ -1,20 +1,20 @@
 @echo off
 echo ==========================================
-echo VeeSee GitHub Upload Script
+echo Sentrix GitHub Upload Script
 echo ==========================================
 echo.
 
 echo Step 1: Creating GitHub Repository...
-gh repo create VeeSee --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System - YOLOv8, OCR, Multi-Camera Support, Edge AI Processing"
+gh repo create Sentrix --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System - YOLOv8, OCR, Multi-Camera Support, Edge AI Processing"
 
 if errorlevel 1 (
     echo.
     echo ERROR: Failed to create repository. This might be because:
-    echo 1. Repository name 'VeeSee' already exists
+    echo 1. Repository name 'Sentrix' already exists
     echo 2. Authentication expired
     echo.
     echo Trying alternative name...
-    gh repo create VeeSee-AI-Surveillance --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System - YOLOv8, OCR, Multi-Camera Support, Edge AI Processing"
+    gh repo create Sentrix-AI-Surveillance --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System - YOLOv8, OCR, Multi-Camera Support, Edge AI Processing"
     
     if errorlevel 1 (
         echo.
@@ -23,9 +23,9 @@ if errorlevel 1 (
         pause
         exit /b 1
     )
-    set REPO_NAME=VeeSee-AI-Surveillance
+    set REPO_NAME=Sentrix-AI-Surveillance
 ) else (
-    set REPO_NAME=VeeSee
+    set REPO_NAME=Sentrix
 )
 
 echo.
@@ -34,8 +34,8 @@ git init
 
 echo.
 echo Step 3: Configuring Git...
-git config user.name "VeeSee Developer"
-git config user.email "developer@veesee.ai"
+git config user.name "Sentrix Developer"
+git config user.email "developer@Sentrix.ai"
 
 echo.
 echo Step 4: Adding all files...
@@ -43,7 +43,7 @@ git add .
 
 echo.
 echo Step 5: Creating initial commit...
-git commit -m "Initial commit - VeeSee AI Vehicle Surveillance System
+git commit -m "Initial commit - Sentrix AI Vehicle Surveillance System
 
 Features:
 - Real-time vehicle detection using YOLOv8
@@ -85,5 +85,5 @@ echo Opening repository in browser...
 gh repo view --web
 
 echo.
-echo Setup complete! Your VeeSee project is now on GitHub.
+echo Setup complete! Your Sentrix project is now on GitHub.
 pause

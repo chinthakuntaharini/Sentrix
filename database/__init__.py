@@ -1,5 +1,5 @@
 """
-Database Module for VeeSee
+Database Module for Sentrix
 Database management and operations
 """
 

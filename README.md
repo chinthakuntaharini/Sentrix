@@ -1,6 +1,6 @@
-# VeeSee - AI-Powered Real-Time Vehicle Identification & Surveillance System
+# Sentrix - AI-Powered Real-Time Vehicle Identification & Surveillance System
 
-![VeeSee Logo](https://img.shields.io/badge/VeeSee-AI%20Surveillance-blue?style=for-the-badge&logo=shield)
+![Sentrix Logo](https://img.shields.io/badge/Sentrix-AI%20Surveillance-blue?style=for-the-badge&logo=shield)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?style=flat&logo=python)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-green?style=flat&logo=opencv)
 ![YOLOv8](https://img.shields.io/badge/YOLOv8-Detection-orange?style=flat)
@@ -8,9 +8,9 @@
 
 ## 🚗 Project Overview
 
-VeeSee is a comprehensive AI-based surveillance system designed to automatically monitor vehicles using live camera feeds. The system captures video from CCTV cameras or webcams, detects vehicles in real-time, extracts license plate information using OCR, identifies vehicle color and manufacturer/model, and stores every detection in a searchable database.
+Sentrix is a comprehensive AI-based surveillance system designed to automatically monitor vehicles using live camera feeds. The system captures video from CCTV cameras or webcams, detects vehicles in real-time, extracts license plate information using OCR, identifies vehicle color and manufacturer/model, and stores every detection in a searchable database.
 
-Unlike cloud-only solutions, VeeSee follows a **local-first Edge AI architecture**, where computationally intensive tasks like vehicle detection run locally to reduce latency and internet dependency.
+Unlike cloud-only solutions, Sentrix follows a **local-first Edge AI architecture**, where computationally intensive tasks like vehicle detection run locally to reduce latency and internet dependency.
 
 ## ✨ Key Features
 
@@ -41,7 +41,7 @@ Unlike cloud-only solutions, VeeSee follows a **local-first Edge AI architecture
 
 ```
 ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Camera Feed   │───▶│  VeeSee Core    │───▶│   Web Dashboard │
+│   Camera Feed   │───▶│  Sentrix Core   │───▶│   Web Dashboard │
 │ (USB/RTSP/File)│    │                 │    │  (Live Monitor) │
 └─────────────────┘    │ ┌─────────────┐ │    └─────────────────┘
                        │ │YOLOv8 Detect│ │              │
@@ -63,7 +63,7 @@ Unlike cloud-only solutions, VeeSee follows a **local-first Edge AI architecture
 1. **Download and Extract**
    ```cmd
    # Download the project or clone from GitHub
-   cd VeeSee
+   cd Sentrix
    ```
 
 2. **Run Installation Script**
@@ -71,7 +71,7 @@ Unlike cloud-only solutions, VeeSee follows a **local-first Edge AI architecture
    install.bat
    ```
 
-3. **Start VeeSee**
+3. **Start Sentrix**
    ```cmd
    start.bat
    ```
@@ -84,8 +84,8 @@ Unlike cloud-only solutions, VeeSee follows a **local-first Edge AI architecture
 
 1. **Clone Repository**
    ```bash
-   git clone https://github.com/your-repo/VeeSee.git
-   cd VeeSee
+   git clone https://github.com/your-repo/Sentrix.git
+   cd Sentrix
    ```
 
 2. **Run Installation Script**
@@ -94,7 +94,7 @@ Unlike cloud-only solutions, VeeSee follows a **local-first Edge AI architecture
    ./install.sh
    ```
 
-3. **Start VeeSee**
+3. **Start Sentrix**
    ```bash
    source venv/bin/activate
    python app.py
@@ -109,8 +109,8 @@ Unlike cloud-only solutions, VeeSee follows a **local-first Edge AI architecture
 
 2. **Manual Docker Build**
    ```bash
-   docker build -t veesee .
-   docker run -p 5000:5000 --device=/dev/video0 veesee
+   docker build -t sentrix .
+   docker run -p 5000:5000 --device=/dev/video0 sentrix
    ```
 
 ## 🛠️ Technology Stack
@@ -167,7 +167,7 @@ Unlike cloud-only solutions, VeeSee follows a **local-first Edge AI architecture
 ## 🎮 Usage Guide
 
 ### 1. Initial Setup
-1. **Install VeeSee** using the installation scripts
+1. **Install Sentrix** using the installation scripts
 2. **Configure camera** settings in `.env` file
 3. **Start the application** using `start.bat` (Windows) or `python app.py` (Linux/Mac)
 4. **Access dashboard** at `http://localhost:5000`
@@ -260,7 +260,7 @@ python run_tests.py
 
 ### Sample Test Output
 ```
-VeeSee Test Runner
+Sentrix Test Runner
 ==========================================
 Testing database.database
 ✅ Database operations successful
@@ -284,8 +284,8 @@ We welcome contributions! Please follow these steps:
 ### Development Setup
 ```bash
 # Clone your fork
-git clone https://github.com/your-username/VeeSee.git
-cd VeeSee
+git clone https://github.com/your-username/Sentrix.git
+cd Sentrix
 
 # Install in development mode
 pip install -e .
@@ -380,13 +380,13 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📊 Project Statistics
 
-![GitHub stars](https://img.shields.io/github/stars/your-repo/VeeSee?style=social)
-![GitHub forks](https://img.shields.io/github/forks/your-repo/VeeSee?style=social)
-![GitHub issues](https://img.shields.io/github/issues/your-repo/VeeSee)
-![GitHub pull requests](https://img.shields.io/github/issues-pr/your-repo/VeeSee)
+![GitHub stars](https://img.shields.io/github/stars/your-repo/Sentrix?style=social)
+![GitHub forks](https://img.shields.io/github/forks/your-repo/Sentrix?style=social)
+![GitHub issues](https://img.shields.io/github/issues/your-repo/Sentrix)
+![GitHub pull requests](https://img.shields.io/github/issues-pr/your-repo/Sentrix)
 
 ---
 
 **Made with ❤️ for the open-source community**
 
-*VeeSee - Empowering intelligent surveillance with AI*
+*Sentrix - Empowering intelligent surveillance with AI*

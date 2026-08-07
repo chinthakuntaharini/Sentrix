@@ -1,8 +1,8 @@
-# VeeSee Docker Compose Configuration
+# Sentrix Docker Compose Configuration
 version: '3.8'
 
 services:
-  veesee-app:
+  Sentrix-app:
     build: .
     ports:
       - "5000:5000"
@@ -16,12 +16,12 @@ services:
       - PYTHONUNBUFFERED=1
       - FLASK_ENV=production
       - DATABASE_TYPE=mongodb
-      - MONGODB_URL=mongodb://mongodb:27017/veesee
+      - MONGODB_URL=mongodb://mongodb:27017/Sentrix
     depends_on:
       - mongodb
     restart: unless-stopped
     networks:
-      - veesee-network
+      - Sentrix-network
 
   mongodb:
     image: mongo:5.0
@@ -31,10 +31,10 @@ services:
       - mongodb_data:/data/db
       - ./backup:/backup
     environment:
-      - MONGO_INITDB_DATABASE=veesee
+      - MONGO_INITDB_DATABASE=Sentrix
     restart: unless-stopped
     networks:
-      - veesee-network
+      - Sentrix-network
 
   nginx:
     image: nginx:alpine
@@ -45,14 +45,14 @@ services:
       - ./nginx.conf:/etc/nginx/nginx.conf
       - ./ssl:/etc/nginx/ssl
     depends_on:
-      - veesee-app
+      - Sentrix-app
     restart: unless-stopped
     networks:
-      - veesee-network
+      - Sentrix-network
 
 volumes:
   mongodb_data:
 
 networks:
-  veesee-network:
+  Sentrix-network:
     driver: bridge

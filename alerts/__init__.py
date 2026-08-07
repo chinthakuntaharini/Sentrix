@@ -1,5 +1,5 @@
 """
-Alerts Module for VeeSee
+Alerts Module for Sentrix
 Alert engine and notification system
 """
 

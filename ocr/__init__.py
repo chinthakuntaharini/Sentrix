@@ -1,5 +1,5 @@
 """
-OCR Module for VeeSee
+OCR Module for Sentrix
 Optical character recognition for license plates
 """
 

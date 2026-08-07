@@ -2,11 +2,11 @@
 
 ## Introduction
 
-VeeSee is being redesigned from a Flask web application into a native Python desktop application using PyQt6. The core AI detection pipeline (YOLOv8, EasyOCR, OpenCV) is preserved; only the presentation layer is replaced. The desktop app operates fully offline using DynamoDB Local and syncs to AWS DynamoDB when internet is available. AWS Cognito provides authentication. Key features include a two-pane main window (live camera feed + detections table), a Watchlist system that triggers desktop notifications for registered vehicles, CSV export, and a settings dialog. The Flask `app.py` and `dashboard/` directory are retired in favor of a new `desktop/` package.
+Sentrix is being redesigned from a Flask web application into a native Python desktop application using PyQt6. The core AI detection pipeline (YOLOv8, EasyOCR, OpenCV) is preserved; only the presentation layer is replaced. The desktop app operates fully offline using DynamoDB Local and syncs to AWS DynamoDB when internet is available. AWS Cognito provides authentication. Key features include a two-pane main window (live camera feed + detections table), a Watchlist system that triggers desktop notifications for registered vehicles, CSV export, and a settings dialog. The Flask `app.py` and `dashboard/` directory are retired in favor of a new `desktop/` package.
 
 ## Glossary
 
-- **App**: The VeeSee PyQt6 desktop application as a whole.
+- **App**: The Sentrix PyQt6 desktop application as a whole.
 - **CaptureThread**: A `QThread` subclass that continuously reads frames from a camera or video source and emits them for processing.
 - **DetectionThread**: A `QThread` subclass that consumes frames from a queue, runs the full AI pipeline, persists results, and emits signals to the UI.
 - **VideoPane**: The left-pane `QWidget` that renders the annotated live camera feed.
@@ -21,7 +21,7 @@ VeeSee is being redesigned from a Flask web application into a native Python des
 - **WatchlistEntry**: The DynamoDB item schema for a registered vehicle to watch for.
 - **AlertRecord**: The DynamoDB item schema for a triggered alert event.
 - **AuthTokens**: The in-memory and OS-keychain structure holding Cognito session tokens.
-- **AppSettings**: The JSON-persisted application configuration stored at `~/.veesee/settings.json`.
+- **AppSettings**: The JSON-persisted application configuration stored at `~/.Sentrix/settings.json`.
 - **DynamoDB Local**: The locally running DynamoDB-compatible server used for offline storage.
 - **Cognito**: AWS Cognito, used for user authentication and session management.
 - **SyncChecker**: A `QTimer`-driven component that periodically checks connectivity and triggers cloud synchronisation.
@@ -132,7 +132,7 @@ VeeSee is being redesigned from a Flask web application into a native Python des
 #### Acceptance Criteria
 
 1. WHEN `DynamoDBManager` is initialised, THE DynamoDBManager SHALL check connectivity and configure `boto3` to target DynamoDB Local (`http://localhost:<port>`) when offline or AWS DynamoDB when online.
-2. WHEN `ensure_tables_exist()` is called, THE DynamoDBManager SHALL create the `veesee-detections`, `veesee-watchlist`, and `veesee-alerts` tables if they do not exist, and SHALL treat `ResourceInUseException` as a no-op.
+2. WHEN `ensure_tables_exist()` is called, THE DynamoDBManager SHALL create the `Sentrix-detections`, `Sentrix-watchlist`, and `Sentrix-alerts` tables if they do not exist, and SHALL treat `ResourceInUseException` as a no-op.
 3. WHEN a detection is saved while offline, THE DynamoDBManager SHALL write the record to DynamoDB Local with `synced = False`.
 4. WHEN a detection is saved while online, THE DynamoDBManager SHALL write the record directly to AWS DynamoDB and set `synced = True`.
 5. WHEN `sync_to_cloud()` is called, THE DynamoDBManager SHALL scan DynamoDB Local for all records with `synced = False`, write them to AWS DynamoDB in batches of 25, and update each successfully written record to `synced = True`.
@@ -168,9 +168,9 @@ VeeSee is being redesigned from a Flask web application into a native Python des
 
 #### Acceptance Criteria
 
-1. THE App SHALL persist `AppSettings` to `~/.veesee/settings.json` as a JSON file.
-2. WHEN the App starts, THE App SHALL load `AppSettings` from `~/.veesee/settings.json` if the file exists, or use default values otherwise.
-3. WHEN the user saves settings in the SettingsDialog, THE SettingsDialog SHALL write the updated `AppSettings` to `~/.veesee/settings.json` immediately.
+1. THE App SHALL persist `AppSettings` to `~/.Sentrix/settings.json` as a JSON file.
+2. WHEN the App starts, THE App SHALL load `AppSettings` from `~/.Sentrix/settings.json` if the file exists, or use default values otherwise.
+3. WHEN the user saves settings in the SettingsDialog, THE SettingsDialog SHALL write the updated `AppSettings` to `~/.Sentrix/settings.json` immediately.
 4. WHEN the user clicks "Sync Now" in the SettingsDialog and the App is online, THE SettingsDialog SHALL call `DynamoDBManager.sync_to_cloud()` and display a dialog showing the count of synced and failed records.
 5. IF the user clicks "Sync Now" while offline, THEN THE SettingsDialog SHALL display a warning dialog indicating that no internet connection is available.
 6. THE SettingsDialog SHALL expose controls for at minimum: camera source, resolution, FPS limit, confidence threshold, OCR enabled/disabled, color detection enabled/disabled, make/model detection enabled/disabled, DynamoDB Local port, AWS region, Cognito user pool ID, Cognito client ID, sync interval, and overlay mode.

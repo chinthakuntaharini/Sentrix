@@ -1,5 +1,5 @@
 """
-Preprocessing Module for VeeSee
+Preprocessing Module for Sentrix
 Image preprocessing for enhanced OCR accuracy
 """
 

@@ -148,7 +148,7 @@ def test_webcam():
     while time.time() - start_time < 10:
         frame = camera.get_frame()
         if frame is not None:
-            cv2.imshow('VeeSee Webcam Test', frame)
+            cv2.imshow('Sentrix Webcam Test', frame)
             if cv2.waitKey(1) & 0xFF == ord('q'):
                 break
         time.sleep(0.033)  # ~30 FPS

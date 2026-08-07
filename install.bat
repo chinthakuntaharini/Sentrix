@@ -1,9 +1,9 @@
 @echo off
-REM VeeSee Installation Script for Windows
+REM Sentrix Installation Script for Windows
 REM AI-Powered Vehicle Identification & Surveillance System
 
 echo ==========================================
-echo VeeSee Installation Script for Windows
+echo Sentrix Installation Script for Windows
 echo AI-Powered Vehicle Surveillance System
 echo ==========================================
 echo.
@@ -85,7 +85,7 @@ if errorlevel 1 (
 
 echo.
 echo ==========================================
-echo VeeSee Installation Summary
+echo Sentrix Installation Summary
 echo ==========================================
 echo.
 echo [INFO] ✓ Virtual environment created
@@ -97,7 +97,7 @@ echo.
 echo Next steps:
 echo 1. Edit .env file with your configuration
 echo 2. Run comprehensive tests: python run_tests.py
-echo 3. Start VeeSee: python app.py
+echo 3. Start Sentrix: python app.py
 echo 4. Open browser to: http://localhost:5000
 echo.
 echo [INFO] Installation completed successfully!

@@ -1,7 +1,7 @@
 @echo off
-REM VeeSee Start Script for Windows
+REM Sentrix Start Script for Windows
 
-echo Starting VeeSee - AI Vehicle Surveillance System...
+echo Starting Sentrix - AI Vehicle Surveillance System...
 echo.
 
 REM Check if virtual environment exists
@@ -23,7 +23,7 @@ if not exist ".env" (
 )
 
 REM Start the application
-echo [INFO] Starting VeeSee application...
+echo [INFO] Starting Sentrix application...
 echo [INFO] Web interface will be available at: http://localhost:5000
 echo [INFO] Press Ctrl+C to stop the application
 echo.

@@ -1,6 +1,6 @@
 @echo off
 echo ==========================================
-echo VeeSee GitHub Repository Setup
+echo Sentrix GitHub Repository Setup
 echo ==========================================
 echo.
 
@@ -34,14 +34,14 @@ if errorlevel 1 (
 echo.
 echo STEP 3: Create GitHub Repository
 echo --------------------------------
-gh repo create VeeSee --public --description "🚗 AI-Powered Real-Time Vehicle Identification & Surveillance System - YOLOv8, OCR, Multi-Camera Support, Edge AI Processing" --clone=false
+gh repo create Sentrix --public --description "🚗 AI-Powered Real-Time Vehicle Identification & Surveillance System - YOLOv8, OCR, Multi-Camera Support, Edge AI Processing" --clone=false
 
 echo.
 echo STEP 4: Initialize Local Git Repository
 echo ---------------------------------------
 git init
-git config user.name "VeeSee Developer"
-git config user.email "developer@veesee.ai"
+git config user.name "Sentrix Developer"
+git config user.email "developer@Sentrix.ai"
 
 echo.
 echo STEP 5: Add All Files
@@ -51,7 +51,7 @@ git add .
 echo.
 echo STEP 6: Create Initial Commit
 echo ----------------------------
-git commit -m "🚗 Initial commit - VeeSee AI Vehicle Surveillance System
+git commit -m "🚗 Initial commit - Sentrix AI Vehicle Surveillance System
 
 ✨ Features:
 🤖 Real-time vehicle detection using YOLOv8
@@ -87,7 +87,7 @@ echo STEP 7: Get GitHub Username and Set Remote
 echo ------------------------------------------
 for /f "tokens=*" %%i in ('gh api user --jq .login') do set USERNAME=%%i
 echo Your GitHub username: %USERNAME%
-git remote add origin https://github.com/%USERNAME%/VeeSee.git
+git remote add origin https://github.com/%USERNAME%/Sentrix.git
 
 echo.
 echo STEP 8: Push to GitHub
@@ -103,7 +103,7 @@ gh repo edit --add-topic ai,computer-vision,surveillance,yolov8,license-plate-re
 echo.
 echo STEP 10: Create Initial Release
 echo ------------------------------
-gh release create v1.0.0 --title "🚗 VeeSee v1.0.0 - Initial Release" --notes "# VeeSee v1.0.0 - AI Vehicle Surveillance System
+gh release create v1.0.0 --title "🚗 Sentrix v1.0.0 - Initial Release" --notes "# Sentrix v1.0.0 - AI Vehicle Surveillance System
 
 ## 🎉 Initial Release Features
 
@@ -165,7 +165,7 @@ echo ==========================================
 echo 🎉 SUCCESS: Repository Setup Complete!
 echo ==========================================
 echo.
-echo 📍 Your VeeSee repository: https://github.com/%USERNAME%/VeeSee
+echo 📍 Your Sentrix repository: https://github.com/%USERNAME%/Sentrix
 echo 🏷️ Topics added: AI, Computer Vision, Surveillance, YOLOv8
 echo 🎯 Release created: v1.0.0 
 echo ⚙️ Features enabled: Issues, Wiki, Projects

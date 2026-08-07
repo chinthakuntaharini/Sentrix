@@ -1,5 +1,5 @@
 """
-Classification Module for VeeSee
+Classification Module for Sentrix
 Vehicle color and make/model classification
 """
 

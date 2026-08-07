@@ -1,5 +1,5 @@
 """
-Camera Module for VeeSee
+Camera Module for Sentrix
 Handles video capture from various sources
 """
 

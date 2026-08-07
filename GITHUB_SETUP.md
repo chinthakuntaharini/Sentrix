@@ -1,6 +1,6 @@
 # GitHub Repository Setup Guide
 
-This guide helps you create and upload the VeeSee project to GitHub using GitHub CLI.
+This guide helps you create and upload the Sentrix project to GitHub using GitHub CLI.
 
 ## Quick Setup (Automated)
 
@@ -30,14 +30,14 @@ gh auth login
 
 ### Step 2: Create Repository
 ```cmd
-gh repo create VeeSee --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System"
+gh repo create Sentrix --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System"
 ```
 
 ### Step 3: Initialize Git Repository
 ```cmd
 git init
 git add .
-git commit -m "Initial commit - VeeSee AI Vehicle Surveillance System"
+git commit -m "Initial commit - Sentrix AI Vehicle Surveillance System"
 ```
 
 ### Step 4: Connect to GitHub
@@ -46,7 +46,7 @@ git commit -m "Initial commit - VeeSee AI Vehicle Surveillance System"
 gh api user --jq .login
 
 # Add remote (replace YOUR_USERNAME)
-git remote add origin https://github.com/YOUR_USERNAME/VeeSee.git
+git remote add origin https://github.com/YOUR_USERNAME/Sentrix.git
 
 # Push to GitHub
 git branch -M main
@@ -94,8 +94,8 @@ git config user.email "your.email@example.com"
 ### Repository Already Exists
 ```cmd
 # Delete and recreate (if needed)
-gh repo delete VeeSee --confirm
-gh repo create VeeSee --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System"
+gh repo delete Sentrix --confirm
+gh repo create Sentrix --public --description "AI-Powered Real-Time Vehicle Identification & Surveillance System"
 ```
 
 ## Repository Settings
@@ -144,7 +144,7 @@ gh repo view
 gh repo view --web
 
 # Clone repository
-gh repo clone VeeSee
+gh repo clone Sentrix
 
 # List your repositories
 gh repo list
@@ -177,7 +177,7 @@ gh pr merge 1
 ### Releases
 ```cmd
 # Create a release
-gh release create v1.0.0 --title "VeeSee v1.0.0" --notes "Initial release"
+gh release create v1.0.0 --title "Sentrix v1.0.0" --notes "Initial release"
 
 # List releases
 gh release list
