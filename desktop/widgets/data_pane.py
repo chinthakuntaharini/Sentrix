@@ -20,15 +20,21 @@ class DataPane(QWidget):
     Widget for displaying and managing detection data in a table format.
     """
     
-    def __init__(self, db_manager=None, parent=None):
+    def __init__(self, db_manager=None, confidence_threshold: float = 0.5, parent=None):
         super().__init__(parent)
-        
+
         self.db_manager = db_manager
-        self.detections = []  # In-memory cache of recent detections
-        self.max_rows = 500  # Maximum rows to keep in memory
+        self.detections = []
+        self.max_rows = 500
         self.current_filter = ""
-        
+        self.confidence_threshold = confidence_threshold
+
         self._setup_ui()
+
+    def set_confidence_threshold(self, threshold: float):
+        """Update the threshold used for yellow-row highlighting."""
+        self.confidence_threshold = float(threshold)
+        self._update_table_display()
     
     def _setup_ui(self):
         """Set up the data pane UI."""
@@ -215,8 +221,8 @@ class DataPane(QWidget):
             # Check for watchlist hit
             if detection.get('watchlist_hit'):
                 background_color = QColor(255, 200, 200)  # Light red
-            # Check for low confidence (assuming threshold of 0.5)
-            elif confidence > 0 and confidence < 0.5:
+            # Check for low confidence using configured threshold
+            elif confidence > 0 and confidence < self.confidence_threshold:
                 background_color = QColor(255, 255, 200)  # Light yellow
             
             # Apply background color to all cells in the row

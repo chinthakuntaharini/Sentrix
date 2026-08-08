@@ -252,7 +252,8 @@ class LoginWindow(QDialog):
     Login dialog with Cognito authentication and offline fallback.
     """
     
-    login_successful = pyqtSignal(dict)  # Emits AuthTokens dict
+    login_successful = pyqtSignal(dict)   # Emits AuthTokens dict
+    session_expired  = pyqtSignal()       # Emitted when token refresh fails
     
     def __init__(self, settings: AppSettings, parent=None):
         super().__init__(parent)
@@ -456,3 +457,76 @@ class LoginWindow(QDialog):
             self.auth_worker.wait()
         
         event.accept()
+
+    # ------------------------------------------------------------------
+    # Token refresh (called by SentrixApp on ExpiredTokenException)
+    # ------------------------------------------------------------------
+
+    def refresh_session(self, refresh_token: str) -> dict | None:
+        """
+        Use the Cognito REFRESH_TOKEN_AUTH flow to obtain new tokens.
+
+        Returns an updated AuthTokens dict on success, or None on failure.
+        On failure the `session_expired` signal is emitted so the app
+        can hide the MainWindow and re-show the LoginWindow.
+        """
+        from datetime import datetime, timezone
+
+        try:
+            import boto3
+            from botocore.exceptions import ClientError
+
+            client = boto3.client(
+                'cognito-idp',
+                region_name=self.settings.get('aws_region', 'us-east-1')
+            )
+
+            response = client.initiate_auth(
+                ClientId=self.settings.get('cognito_client_id', ''),
+                AuthFlow='REFRESH_TOKEN_AUTH',
+                AuthParameters={'REFRESH_TOKEN': refresh_token}
+            )
+
+            result = response['AuthenticationResult']
+
+            # Load the cached record so we can preserve username / sub / refresh_token
+            cached = None
+            try:
+                import keyring, json
+                # Try common usernames stored in keychain
+                for uname in ['admin', 'user', 'test', 'demo']:
+                    raw = keyring.get_password("Sentrix", f"user_{uname}")
+                    if raw:
+                        cached = json.loads(raw)
+                        break
+            except Exception:
+                pass
+
+            tokens: dict = {
+                'id_token':      result.get('IdToken',      cached.get('id_token', '') if cached else ''),
+                'access_token':  result.get('AccessToken',  cached.get('access_token', '') if cached else ''),
+                'refresh_token': refresh_token,   # Cognito does not rotate this in REFRESH flow
+                'expires_at':    datetime.now(timezone.utc).timestamp() + result.get('ExpiresIn', 3600),
+                'username':      cached.get('username', 'unknown') if cached else 'unknown',
+                'sub':           cached.get('sub', '') if cached else '',
+                'offline':       False,
+            }
+
+            # Update keychain with new tokens
+            try:
+                import keyring, json
+                keyring.set_password(
+                    "Sentrix",
+                    f"user_{tokens['username']}",
+                    json.dumps({k: v for k, v in tokens.items() if k != 'offline'})
+                )
+            except Exception as e:
+                logger.warning(f"Could not update keychain after refresh: {e}")
+
+            logger.info("Session refreshed successfully")
+            return tokens
+
+        except Exception as e:
+            logger.warning(f"Token refresh failed: {e}")
+            self.session_expired.emit()
+            return None

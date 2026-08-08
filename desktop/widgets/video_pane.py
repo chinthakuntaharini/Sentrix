@@ -5,6 +5,7 @@ Displays the live video feed with detection overlays.
 """
 
 import logging
+import time
 import numpy as np
 from typing import Optional
 from PyQt6.QtWidgets import QWidget, QLabel, QVBoxLayout, QHBoxLayout
@@ -20,18 +21,21 @@ class VideoPane(QWidget):
     
     def __init__(self, parent=None):
         super().__init__(parent)
-        
+
         self.current_frame = None
         self.fps_counter = 0
-        self.overlay_mode = "boxes"  # "boxes", "minimal", "off"
-        
+        self.overlay_mode = "boxes"
+
+        # Real FPS tracking
+        self._fps_timestamps: list = []
+
         self._setup_ui()
     
     def _setup_ui(self):
         """Set up the video pane UI."""
         layout = QVBoxLayout()
         self.setLayout(layout)
-        
+
         # Main video display label
         self.video_label = QLabel()
         self.video_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -46,29 +50,29 @@ class VideoPane(QWidget):
         """)
         self.video_label.setMinimumSize(640, 480)
         self.video_label.setScaledContents(False)
-        
-        # Initially show placeholder
-        self.show_placeholder("No camera feed active")
-        
+
         layout.addWidget(self.video_label)
-        
+
         # Status bar with FPS and connection info
         status_layout = QHBoxLayout()
-        
+
         self.fps_label = QLabel("FPS: --")
         self.fps_label.setFont(QFont("Arial", 10))
         self.fps_label.setStyleSheet("color: #666666; padding: 2px;")
-        
+
         self.status_label = QLabel("Status: Ready")
         self.status_label.setFont(QFont("Arial", 10))
         self.status_label.setStyleSheet("color: #666666; padding: 2px;")
-        
+
         status_layout.addWidget(self.fps_label)
         status_layout.addStretch()
         status_layout.addWidget(self.status_label)
-        
+
         layout.addLayout(status_layout)
-        
+
+        # Show placeholder after all widgets exist
+        self.show_placeholder("No camera feed active")
+
         logger.debug("Video pane UI initialized")
     
     @pyqtSlot(object)
@@ -109,11 +113,13 @@ class VideoPane(QWidget):
             
             self.video_label.setPixmap(scaled_pixmap)
             self.current_frame = annotated_frame
-            
-            # Update FPS counter (simplified)
-            self.fps_counter += 1
-            if self.fps_counter % 30 == 0:  # Update every 30 frames
-                self.fps_label.setText(f"FPS: ~{30}")
+
+            # Real FPS tracking — sliding 2-second window
+            now = time.monotonic()
+            self._fps_timestamps.append(now)
+            self._fps_timestamps = [t for t in self._fps_timestamps if now - t <= 2.0]
+            fps = len(self._fps_timestamps) / 2.0
+            self.fps_label.setText(f"FPS: {fps:.1f}")
             
             logger.debug(f"Updated video frame: {width}x{height}")
             
