@@ -49,13 +49,26 @@ class CaptureThread(QThread):
 
         self.source      = source
         self.fps_limit   = fps_limit
-        self.frame_delay = 1.0 / fps_limit if fps_limit > 0 else 0
+        
+        # Performance optimization: Better frame timing
+        if fps_limit > 0:
+            self.frame_delay = 1.0 / fps_limit
+            self.target_frame_time = 1.0 / fps_limit
+        else:
+            self.frame_delay = 0
+            self.target_frame_time = 0
+            
         self.loop_video  = True   # loop video files by default
 
         self._is_file    = _is_video_file(source)
         self._stop_event = threading.Event()
         self._is_running = False
         self._cap        = None
+
+        # Performance: Frame timing and skipping
+        self._last_frame_time = 0
+        self._frames_skipped = 0
+        self._total_frames_read = 0
 
         # Stats
         self._frame_count          = 0
@@ -87,6 +100,15 @@ class CaptureThread(QThread):
 
         while not self._stop_event.is_set() and self._is_running:
             try:
+                # Performance: Frame timing control
+                current_time = time.time()
+                
+                # Skip frames if we're running too fast (performance optimization)
+                if (self.target_frame_time > 0 and 
+                    current_time - self._last_frame_time < self.target_frame_time):
+                    time.sleep(0.001)  # Small sleep to prevent busy waiting
+                    continue
+
                 success = self._capture_frame()
                 if not success:
                     if self._is_file:
@@ -102,9 +124,15 @@ class CaptureThread(QThread):
                         # Live source failure → reconnect
                         if not self._handle_capture_failure():
                             break
+                else:
+                    self._last_frame_time = current_time
 
+                # Adaptive sleep based on performance
                 if self.frame_delay > 0:
-                    time.sleep(self.frame_delay)
+                    elapsed_processing = time.time() - current_time
+                    sleep_time = max(0, self.frame_delay - elapsed_processing)
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
 
             except Exception as e:
                 logger.error(f"Capture loop error: {e}")
@@ -183,19 +211,34 @@ class CaptureThread(QThread):
             if not self._cap or not self._cap.isOpened():
                 return
 
-            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-
+            # Performance optimizations for capture
+            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # Reduce latency
+            
             if isinstance(self.source, int):
+                # Webcam optimizations
                 self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
                 self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-
-            if self.fps_limit > 0 and not self._is_file:
-                self._cap.set(cv2.CAP_PROP_FPS, self.fps_limit)
+                
+                # Performance settings for webcams
+                self._cap.set(cv2.CAP_PROP_FPS, min(self.fps_limit, 30))
+                self._cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)  # Disable autofocus for performance
+                self._cap.set(cv2.CAP_PROP_EXPOSURE, -6)  # Manual exposure for consistent speed
+                
+            elif self._is_file:
+                # Video file optimizations
+                pass  # Let the file play at its natural rate
+            else:
+                # RTSP/IP camera optimizations  
+                if self.fps_limit > 0:
+                    self._cap.set(cv2.CAP_PROP_FPS, self.fps_limit)
+                
+                # RTSP optimizations
+                self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('H','2','6','4'))
 
             w = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH))
             h = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             fps = self._cap.get(cv2.CAP_PROP_FPS)
-            logger.info(f"Capture configured: {w}x{h} @ {fps:.1f} fps")
+            logger.info(f"Optimized capture: {w}x{h} @ {fps:.1f} fps")
 
         except Exception as e:
             logger.warning(f"Error configuring capture: {e}")

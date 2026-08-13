@@ -183,7 +183,8 @@ class DataPane(QWidget):
             
             # Color
             color = detection.get('color', 'Unknown')
-            color_item = QTableWidgetItem(color.capitalize())
+            color_text = color.capitalize() if color else 'Unknown'
+            color_item = QTableWidgetItem(color_text)
             color_item.setFlags(color_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.table.setItem(row, 3, color_item)
             

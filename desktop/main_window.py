@@ -71,22 +71,36 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(central_widget)
         layout.setContentsMargins(5, 5, 5, 5)
         
-        # Create splitter for two-pane layout
+        # Create splitter for main layout (three-pane: video, data, performance)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter)
         
-        # Left pane - Video feed (placeholder)
+        # Left pane - Video feed
         self.video_pane = self._create_video_pane()
         splitter.addWidget(self.video_pane)
         
-        # Right pane - Data table (placeholder)
-        self.data_pane = self._create_data_pane()
-        splitter.addWidget(self.data_pane)
+        # Right side - nested splitter for data and performance
+        right_splitter = QSplitter(Qt.Orientation.Vertical)
         
-        # Set initial splitter ratio (60% video, 40% data)
-        splitter.setStretchFactor(0, 60)
-        splitter.setStretchFactor(1, 40)
-        splitter.setSizes([960, 640])  # Based on 1600px width
+        # Data pane (top right)
+        self.data_pane = self._create_data_pane()
+        right_splitter.addWidget(self.data_pane)
+        
+        # Performance pane (bottom right)
+        self.performance_pane = self._create_performance_pane()
+        right_splitter.addWidget(self.performance_pane)
+        
+        # Set right splitter ratios (70% data, 30% performance)
+        right_splitter.setStretchFactor(0, 70)
+        right_splitter.setStretchFactor(1, 30)
+        right_splitter.setSizes([560, 240])  # Based on 800px height
+        
+        splitter.addWidget(right_splitter)
+        
+        # Set main splitter ratio (65% video, 35% right panel)
+        splitter.setStretchFactor(0, 65)
+        splitter.setStretchFactor(1, 35)
+        splitter.setSizes([1040, 560])  # Based on 1600px width
     
     def _create_video_pane(self) -> QWidget:
         """Create the video pane placeholder."""
@@ -125,6 +139,26 @@ class MainWindow(QMainWindow):
                     border-radius: 10px;
                     background-color: #f8f8f8;
                     font-size: 16px;
+                    color: #666;
+                }
+            """)
+            return placeholder
+    
+    def _create_performance_pane(self) -> QWidget:
+        """Create the performance monitoring pane."""
+        try:
+            from desktop.widgets.performance_widget import PerformanceWidget
+            return PerformanceWidget()
+        except ImportError:
+            # Placeholder widget
+            placeholder = QLabel("Performance Monitor\n\n[Performance monitoring implementation]")
+            placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            placeholder.setStyleSheet("""
+                QLabel {
+                    border: 1px solid #ccc;
+                    border-radius: 5px;
+                    background-color: #f9f9f9;
+                    font-size: 12px;
                     color: #666;
                 }
             """)
@@ -605,6 +639,15 @@ class MainWindow(QMainWindow):
             # ── Start threads ──────────────────────────────────────────
             self.detection_thread.start()
             self.capture_thread.start()
+
+            # ── Connect performance monitoring ──────────────────────────
+            if hasattr(self.performance_pane, 'connect_components'):
+                self.performance_pane.connect_components(
+                    video_pane=self.video_pane,
+                    detection_thread=self.detection_thread,
+                    capture_thread=self.capture_thread
+                )
+                logger.info("Performance monitoring connected")
 
             self.status_bar.showMessage(f"Feed active: {source}")
             logger.info("Feed started successfully")

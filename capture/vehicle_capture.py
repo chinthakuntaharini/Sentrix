@@ -248,14 +248,16 @@ class VehicleCaptureSystem:
         return True
     
     def _capture_vehicle_image(self, frame: np.ndarray, detection: Dict, tracker: VehicleTracker) -> Optional[str]:
-        """Capture and save vehicle image locally with metadata."""
+        """Capture and save vehicle image locally with metadata in optimized format."""
         try:
             bbox = detection['bbox']
             x1, y1, x2, y2 = bbox
             
-            # Add padding around vehicle
-            padding = 30
+            # Add smart padding around vehicle (adaptive based on vehicle size)
             h, w = frame.shape[:2]
+            vehicle_w, vehicle_h = x2 - x1, y2 - y1
+            padding = min(max(vehicle_w // 10, vehicle_h // 10, 20), 50)  # Adaptive padding
+            
             x1 = max(0, x1 - padding)
             y1 = max(0, y1 - padding)
             x2 = min(w, x2 + padding)
@@ -267,53 +269,101 @@ class VehicleCaptureSystem:
             if vehicle_image.size == 0:
                 return None
             
-            # Create local filename with metadata
+            # Create optimized filename with better structure
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]  # Include milliseconds
             plate_number = detection.get('plate_number', '')
             vehicle_type = detection.get('vehicle_type', 'vehicle')
             confidence = detection.get('plate_confidence', 0)
             vehicle_conf = detection.get('vehicle_confidence', 0)
             
-            # Always save to all_vehicles directory, plus categorized directories
-            base_filename = f"{timestamp}_{vehicle_type}_v{vehicle_conf:.0f}_{tracker.vehicle_id}"
+            # Improved filename format: YYYYMMDD_HHMMSS_mmm_TYPE_CONF_ID_PLATE
+            base_filename_parts = [
+                timestamp,
+                vehicle_type,
+                f"c{vehicle_conf*100:.0f}",  # Vehicle confidence as c85
+                tracker.vehicle_id[:8]        # Short ID
+            ]
             
             if plate_number and len(plate_number) >= 4:
-                # Vehicle with detected plate - save in both places
+                # Clean plate number for filename
                 safe_plate = ''.join(c for c in plate_number if c.isalnum())
+                base_filename_parts.append(f"p{safe_plate}")  # p for plate
                 categorized_subdir = "with_plates"
-                categorized_filename = f"{timestamp}_{safe_plate}_{vehicle_type}_conf{confidence:.0f}_{tracker.vehicle_id}.jpg"
-                base_filename += f"_PLATE_{safe_plate}.jpg"
+                
+                # Categorized filename: DATE_PLATE_TYPE_CONF_ID
+                categorized_filename = f"{timestamp}_{safe_plate}_{vehicle_type}_c{confidence:.0f}_{tracker.vehicle_id[:8]}.jpg"
             else:
-                # Vehicle without detected plate
+                base_filename_parts.append("noplate")
                 categorized_subdir = "no_plates"
-                categorized_filename = f"{timestamp}_{vehicle_type}_noplate_{tracker.vehicle_id}.jpg"
-                base_filename += "_NOPLATE.jpg"
+                categorized_filename = f"{timestamp}_{vehicle_type}_noplate_{tracker.vehicle_id[:8]}.jpg"
             
-            # Save to main all_vehicles directory
+            # Create main filename
+            base_filename = "_".join(base_filename_parts) + ".jpg"
+            
+            # File paths
             main_filepath = os.path.join(self.capture_dir, "all_vehicles", base_filename)
-            
-            # Save to categorized directory
             categorized_filepath = os.path.join(self.capture_dir, categorized_subdir, categorized_filename)
             
+            # Optimize image quality vs file size
+            encode_params = [cv2.IMWRITE_JPEG_QUALITY, 85]  # Good quality, reasonable size
+            
             # Save image to both locations
-            success1 = cv2.imwrite(main_filepath, vehicle_image)
-            success2 = cv2.imwrite(categorized_filepath, vehicle_image)
+            success1 = cv2.imwrite(main_filepath, vehicle_image, encode_params)
+            success2 = cv2.imwrite(categorized_filepath, vehicle_image, encode_params)
             
             if not (success1 and success2):
                 logger.error(f"Failed to save image locally")
                 return None
             
-            # Save metadata for both files
-            main_metadata_path = main_filepath.replace('.jpg', '_info.txt')
-            categorized_metadata_path = categorized_filepath.replace('.jpg', '_info.txt')
+            # Save optimized metadata
+            main_metadata_path = main_filepath.replace('.jpg', '_info.json')
+            categorized_metadata_path = categorized_filepath.replace('.jpg', '_info.json')
             
-            self._save_metadata_local(main_metadata_path, detection, tracker, main_filepath)
-            self._save_metadata_local(categorized_metadata_path, detection, tracker, categorized_filepath)
+            self._save_metadata_json(main_metadata_path, detection, tracker, main_filepath)
+            self._save_metadata_json(categorized_metadata_path, detection, tracker, categorized_filepath)
             
             # Log successful local save
             file_size = os.path.getsize(main_filepath) / 1024  # KB
             plate_info = f"[{plate_number}]" if plate_number else "[NO PLATE]"
-            logger.info(f"LOCAL SAVE: {base_filename} {plate_info} ({file_size:.1f} KB)")
+            logger.info(f"📸 {base_filename} {plate_info} ({file_size:.1f} KB)")
+            
+            # AWS Cloud Processing (if enabled)
+            if self.enable_aws_processing and self.aws_processor:
+                try:
+                    # Prepare metadata for AWS processing
+                    aws_metadata = {
+                        'vehicle_id': tracker.vehicle_id,
+                        'plate_number': plate_number,
+                        'plate_confidence': detection.get('plate_confidence', 0),
+                        'ocr_method': detection.get('ocr_method', 'unknown'),
+                        'vehicle_type': detection.get('vehicle_type', 'vehicle'),
+                        'vehicle_confidence': detection.get('vehicle_confidence', 0),
+                        'color': detection.get('color'),
+                        'make': detection.get('make'),
+                        'model': detection.get('model'),
+                        'bbox': detection.get('bbox', []),
+                        'capture_time': datetime.now().isoformat(),
+                        'frame_number': self.frame_count,
+                        'tracking_duration': self.frame_count - tracker.first_seen_frame
+                    }
+                    
+                    # Process with AWS (async/background)
+                    enhanced_metadata = self.aws_processor.process_captured_image(
+                        main_filepath, 
+                        aws_metadata
+                    )
+                    
+                    if enhanced_metadata:
+                        # Save enhanced metadata as JSON
+                        enhanced_metadata_path = main_filepath.replace('.jpg', '_aws_enhanced.json')
+                        import json
+                        with open(enhanced_metadata_path, 'w', encoding='utf-8') as f:
+                            json.dump(enhanced_metadata, f, indent=2, default=str)
+                        
+                        logger.info(f"☁️ AWS Enhanced: {os.path.basename(main_filepath)}")
+                    
+                except Exception as e:
+                    logger.warning(f"AWS processing failed for {os.path.basename(main_filepath)}: {e}")
             
             # AWS Cloud Processing (if enabled)
             if self.enable_aws_processing and self.aws_processor:
@@ -369,6 +419,47 @@ class VehicleCaptureSystem:
         except Exception as e:
             logger.error(f"Error capturing vehicle image locally: {e}")
             return None
+    
+    def _save_metadata_json(self, metadata_path: str, detection: Dict, tracker: VehicleTracker, image_path: str):
+        """Save detection metadata as JSON for better parsing and processing."""
+        try:
+            import json
+            
+            metadata = {
+                "capture_info": {
+                    "timestamp": datetime.now().isoformat(),
+                    "image_path": image_path,
+                    "file_size_kb": round(os.path.getsize(image_path) / 1024, 1),
+                    "vehicle_id": tracker.vehicle_id,
+                    "frame_number": self.frame_count,
+                    "tracking_duration_frames": self.frame_count - tracker.first_seen_frame
+                },
+                "vehicle_detection": {
+                    "plate_number": detection.get('plate_number'),
+                    "plate_confidence": round(detection.get('plate_confidence', 0), 3),
+                    "ocr_method": detection.get('ocr_method'),
+                    "vehicle_type": detection.get('vehicle_type'),
+                    "vehicle_confidence": round(detection.get('vehicle_confidence', 0), 3),
+                    "color": detection.get('color'),
+                    "make": detection.get('make'),
+                    "model": detection.get('model'),
+                    "bounding_box": detection.get('bbox', [])
+                },
+                "storage_info": {
+                    "storage_type": "LOCAL",
+                    "directory": os.path.dirname(image_path),
+                    "aws_processing_enabled": self.enable_aws_processing,
+                    "capture_system_version": "2.0"
+                }
+            }
+            
+            with open(metadata_path, 'w', encoding='utf-8') as f:
+                json.dump(metadata, f, indent=2)
+                
+        except Exception as e:
+            logger.warning(f"Error saving JSON metadata: {e}")
+            # Fallback to text format
+            self._save_metadata_local(metadata_path.replace('.json', '.txt'), detection, tracker, image_path)
     
     def _save_metadata_local(self, metadata_path: str, detection: Dict, tracker: VehicleTracker, image_path: str):
         """Save detection metadata to local text file."""
