@@ -6,6 +6,7 @@ and UI initialization.
 """
 
 import logging
+import os
 import sys
 from typing import Optional
 from PyQt6.QtWidgets import QApplication, QMessageBox, QProgressDialog
@@ -43,6 +44,9 @@ class SentrixApp(QObject):
 
         # DynamoDB Local retry timer (Req 11.3)
         self._db_retry_timer: Optional[QTimer] = None
+        
+        # Offline mode flag
+        self._offline_mode = False
 
         self._show_login()
 
@@ -84,6 +88,14 @@ class SentrixApp(QObject):
 
     def _initialize_database(self):
         """Init DynamoDB manager and ensure tables. Shows retry dialog if Local is down."""
+        
+        # Check for offline mode override
+        if os.environ.get('SENTRIX_OFFLINE_MODE') == '1':
+            logger.info("SENTRIX_OFFLINE_MODE detected - running in offline mode")
+            self.db_manager = None
+            self._offline_mode = True
+            return
+            
         try:
             from database.dynamodb_manager import DynamoDBManager
             self.db_manager = DynamoDBManager(
@@ -127,22 +139,32 @@ class SentrixApp(QObject):
                 self._db_retry_timer.stop()
         except Exception as e:
             logger.warning(f"ensure_tables_exist failed: {e}")
-            # Show one-time modal warning
+            # Check if user wants offline mode
             if not (self._db_retry_timer and self._db_retry_timer.isActive()):
-                QMessageBox.warning(
+                reply = QMessageBox.question(
                     None,
-                    "DynamoDB Local Unavailable",
+                    "Database Connection Failed",
                     "Could not connect to DynamoDB Local.\n\n"
-                    "Detections will be buffered in memory until the connection\n"
-                    "is restored. Sentrix will retry every 30 seconds.\n\n"
-                    "To fix: start DynamoDB Local on port "
-                    f"{self.settings.get('dynamodb_local_port', 8000)}."
+                    "Choose an option:\n\n"
+                    "• YES: Continue in OFFLINE MODE (detections shown in UI only)\n"
+                    "• NO: Keep trying to connect to database\n\n"
+                    f"To fix database: start DynamoDB Local on port "
+                    f"{self.settings.get('dynamodb_local_port', 8000)}.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes
                 )
-                # Start 30-second retry timer (Req 11.3)
-                self._db_retry_timer = QTimer(self)
-                self._db_retry_timer.setInterval(30_000)
-                self._db_retry_timer.timeout.connect(self._try_ensure_tables)
-                self._db_retry_timer.start()
+                
+                if reply == QMessageBox.StandardButton.Yes:
+                    # User chose offline mode - disable database operations
+                    logger.info("User selected OFFLINE MODE - disabling database operations")
+                    self.db_manager = None  # Disable database completely
+                    self._offline_mode = True
+                else:
+                    # User wants to keep trying - start retry timer
+                    self._db_retry_timer = QTimer(self)
+                    self._db_retry_timer.setInterval(30_000)
+                    self._db_retry_timer.timeout.connect(self._try_ensure_tables)
+                    self._db_retry_timer.start()
 
     # ------------------------------------------------------------------
     # Main window
@@ -169,7 +191,7 @@ class SentrixApp(QObject):
             if self.login_window:
                 self.login_window.session_expired.connect(self._on_session_expired)
 
-            # SyncChecker
+            # SyncChecker (only if database is available)
             if self.db_manager:
                 self.sync_checker = SyncChecker(
                     self.db_manager,
@@ -178,6 +200,8 @@ class SentrixApp(QObject):
                 self.sync_checker.status_changed.connect(
                     self.main_window.on_sync_status_changed)
                 self.sync_checker.start()
+            else:
+                logger.info("Offline mode: skipping sync checker initialization")
 
             self.main_window.show()
             logger.info("Main window displayed")
@@ -240,14 +264,65 @@ class SentrixApp(QObject):
 
     def _try_import_easyocr(self):
         try:
-            from ocr.easyocr_reader import OCRReader  # noqa: F401
+            from ocr.easyocr_reader import OCRReader
+            
             if self.settings.get('ocr_enabled', True):
                 self._preloaded_ocr_reader = OCRReader()
-                logger.info("EasyOCR pre-loaded")
+                
+                # Add all OCR services as attributes
+                
+                # 1. Google Vision OCR
+                gv_creds_path = self.settings.get('google_vision_credentials', '')
+                gv_api_key = self.settings.get('google_vision_api_key', '')
+                from ocr.google_vision_ocr import GoogleVisionOCR
+                self._preloaded_ocr_reader.google_vision_ocr = GoogleVisionOCR(gv_creds_path, gv_api_key)
+                
+                # 2. Azure OCR
+                azure_api_key = self.settings.get('azure_vision_api_key', '')
+                azure_endpoint = self.settings.get('azure_vision_endpoint', '')
+                from ocr.azure_ocr import AzureOCR
+                self._preloaded_ocr_reader.azure_ocr = AzureOCR(azure_api_key, azure_endpoint)
+                
+                # 3. OCR.Space API
+                ocrspace_api_key = self.settings.get('ocrspace_api_key', '')
+                from ocr.ocrspace_ocr import OCRSpaceOCR
+                self._preloaded_ocr_reader.ocrspace_ocr = OCRSpaceOCR(ocrspace_api_key)
+                
+                # 4. Hugging Face OCR
+                if self.settings.get('huggingface_ocr_enabled', True):
+                    from ocr.huggingface_ocr import HuggingFaceOCR
+                    self._preloaded_ocr_reader.huggingface_ocr = HuggingFaceOCR()
+                else:
+                    self._preloaded_ocr_reader.huggingface_ocr = None
+                
+                # 5. PaddleOCR - DISABLED due to compatibility issues
+                # if self.settings.get('paddle_ocr_enabled', True):
+                #     from ocr.paddle_ocr import PaddleOCR_Reader
+                #     self._preloaded_ocr_reader.paddle_ocr = PaddleOCR_Reader()
+                # else:
+                #     self._preloaded_ocr_reader.paddle_ocr = None
+                self._preloaded_ocr_reader.paddle_ocr = None
+                
+                # Log which OCR services are available
+                available_ocr = []
+                if self._preloaded_ocr_reader.azure_ocr.is_available:
+                    available_ocr.append("Azure OCR")
+                if self._preloaded_ocr_reader.ocrspace_ocr.is_available:
+                    available_ocr.append("OCR.Space")
+                if self._preloaded_ocr_reader.google_vision_ocr.is_available:
+                    available_ocr.append("Google Vision")
+                if hasattr(self._preloaded_ocr_reader, 'huggingface_ocr') and self._preloaded_ocr_reader.huggingface_ocr and self._preloaded_ocr_reader.huggingface_ocr.is_available:
+                    available_ocr.append("Hugging Face")
+                if hasattr(self._preloaded_ocr_reader, 'paddle_ocr') and self._preloaded_ocr_reader.paddle_ocr and self._preloaded_ocr_reader.paddle_ocr.is_available:
+                    available_ocr.append("PaddleOCR")
+                available_ocr.append("EasyOCR")  # Always available
+                
+                logger.info(f"OCR engines loaded: {', '.join(available_ocr)}")
+                
             else:
                 self._preloaded_ocr_reader = None
         except Exception as e:
-            logger.warning(f"EasyOCR pre-load failed: {e}")
+            logger.warning(f"OCR pre-load failed: {e}")
             self._preloaded_ocr_reader = None
 
     # ------------------------------------------------------------------

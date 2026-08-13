@@ -1,0 +1,23 @@
+SENTRIX VEHICLE CAPTURE - LOCAL STORAGE
+=============================================
+Capture Time: 2026-08-13 06:11:36
+Local Image Path: C:\Users\Vedanth Raj\Downloads\Sentrix\captured_vehicles_20260813_061119\no_plates\20260813_061136_074_car_noplate_005f2a78.jpg
+Vehicle ID: 005f2a78
+Frame Number: 27
+Tracking Duration: 3 frames
+
+VEHICLE DETECTION:
+├─ License Plate: None
+├─ Plate Confidence: 0.0%
+├─ OCR Method: failed
+├─ Vehicle Type: car
+├─ Vehicle Confidence: 88.9%
+├─ Color: gray
+├─ Make: honda
+├─ Model: cr-v
+└─ Bounding Box: [900, 244, 1173, 517]
+
+STORAGE INFO:
+├─ Storage Type: LOCAL (No Cloud Upload)
+├─ Directory: C:\Users\Vedanth Raj\Downloads\Sentrix\captured_vehicles_20260813_061119\no_plates
+└─ File Size: 59.6 KB

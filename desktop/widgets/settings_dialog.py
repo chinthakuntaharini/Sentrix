@@ -143,6 +143,108 @@ class SettingsDialog(QDialog):
         self.sync_interval_spin.setSuffix(" s")
         f.addRow("Sync Interval:", self.sync_interval_spin)
 
+        # Google Vision credentials
+        from PyQt6.QtWidgets import QFileDialog
+        gv_group = QGroupBox("Google Vision OCR")
+        gv_layout = QFormLayout(gv_group)
+        
+        # API Key option (recommended)
+        self.gv_api_key_edit = QLineEdit()
+        self.gv_api_key_edit.setPlaceholderText("AIzaSyDd... (Get from Google Cloud Console)")
+        self.gv_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.gv_api_key_edit.setToolTip(
+            "Google Vision API Key (Recommended)\n"
+            "1. Go to console.cloud.google.com\n"
+            "2. Create project → Enable Vision API\n"
+            "3. Credentials → Create API Key\n"
+            "Free: 1,000 calls/month"
+        )
+        gv_layout.addRow("API Key:", self.gv_api_key_edit)
+        
+        # OR Service Account JSON file option
+        gv_row = QHBoxLayout()
+        self.gv_creds_edit = QLineEdit()
+        self.gv_creds_edit.setPlaceholderText("/path/to/google-service-account.json")
+        self.gv_creds_edit.setToolTip("Alternative: Service Account JSON file")
+        browse_btn = QPushButton("Browse…")
+        browse_btn.setFixedWidth(75)
+
+        def _browse():
+            path, _ = QFileDialog.getOpenFileName(
+                w, "Select Google credentials JSON", "", "JSON Files (*.json);;All Files (*)")
+            if path:
+                self.gv_creds_edit.setText(path)
+
+        browse_btn.clicked.connect(_browse)
+        gv_row.addWidget(self.gv_creds_edit)
+        gv_row.addWidget(browse_btn)
+        gv_layout.addRow("OR JSON File:", gv_row)
+        
+        f.addRow(gv_group)
+        
+        # Azure OCR credentials  
+        azure_group = QGroupBox("Microsoft Azure OCR (97% Accuracy)")
+        azure_layout = QFormLayout(azure_group)
+        
+        self.azure_api_key_edit = QLineEdit()
+        self.azure_api_key_edit.setPlaceholderText("Azure Computer Vision API Key")
+        self.azure_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.azure_api_key_edit.setToolTip(
+            "Azure Computer Vision API Key (Highest Accuracy!)\n"
+            "1. Go to portal.azure.com\n"
+            "2. Create Computer Vision resource\n" 
+            "3. Copy API Key and Endpoint\n"
+            "Free: 5,000 calls/month (5x more than Google)"
+        )
+        azure_layout.addRow("API Key:", self.azure_api_key_edit)
+        
+        self.azure_endpoint_edit = QLineEdit()
+        self.azure_endpoint_edit.setPlaceholderText("https://your-resource.cognitiveservices.azure.com/")
+        self.azure_endpoint_edit.setToolTip("Azure Computer Vision Endpoint URL")
+        azure_layout.addRow("Endpoint URL:", self.azure_endpoint_edit)
+        
+        f.addRow(azure_group)
+        
+        # OCR.Space API (Easy setup)
+        ocrspace_group = QGroupBox("OCR.Space API (Easy Setup)")
+        ocrspace_layout = QFormLayout(ocrspace_group)
+        
+        self.ocrspace_api_key_edit = QLineEdit()
+        self.ocrspace_api_key_edit.setPlaceholderText("OCR.Space API Key")
+        self.ocrspace_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ocrspace_api_key_edit.setToolTip(
+            "OCR.Space API Key (Easiest Setup!)\n"
+            "1. Go to ocr.space/ocrapi\n"
+            "2. Sign up with email (2 minutes)\n"
+            "3. Get free API key\n"
+            "Free: 25,000 calls/month (no credit card)"
+        )
+        ocrspace_layout.addRow("API Key:", self.ocrspace_api_key_edit)
+        
+        f.addRow(ocrspace_group)
+        
+        # Offline OCR options
+        offline_group = QGroupBox("Offline OCR (No Internet Required)")
+        offline_layout = QFormLayout(offline_group)
+        
+        self.huggingface_enabled = QCheckBox("Enable Hugging Face OCR (Free, No API)")
+        self.huggingface_enabled.setToolTip(
+            "Hugging Face OCR - completely free!\n"
+            "No signup required, unlimited usage\n"
+            "Requires internet but no API keys"
+        )
+        offline_layout.addRow("Hugging Face:", self.huggingface_enabled)
+        
+        self.paddle_enabled = QCheckBox("Enable PaddleOCR (Completely Offline)")
+        self.paddle_enabled.setToolTip(
+            "PaddleOCR - runs completely offline!\n"
+            "No internet required, unlimited usage\n"
+            "Install with: pip install paddlepaddle paddleocr"
+        )
+        offline_layout.addRow("PaddleOCR:", self.paddle_enabled)
+        
+        f.addRow(offline_group)
+
         return w
 
     # ------------------------------------------------------------------
@@ -174,6 +276,24 @@ class SettingsDialog(QDialog):
         self.pool_id_edit.setText(str(s.get('cognito_user_pool_id', '')))
         self.client_id_edit.setText(str(s.get('cognito_client_id', '')))
         self.sync_interval_spin.setValue(int(s.get('sync_interval_seconds', 60)))
+        self.gv_creds_edit.setText(str(s.get('google_vision_credentials', '')))
+        
+        # Load Google Vision credentials path
+        self.gv_creds_edit.setText(str(s.get('google_vision_credentials', '')))
+        
+        # Load Google Vision API key
+        self.gv_api_key_edit.setText(str(s.get('google_vision_api_key', '')))
+        
+        # Load Azure OCR credentials
+        self.azure_api_key_edit.setText(str(s.get('azure_vision_api_key', '')))
+        self.azure_endpoint_edit.setText(str(s.get('azure_vision_endpoint', '')))
+        
+        # Load OCR.Space credentials
+        self.ocrspace_api_key_edit.setText(str(s.get('ocrspace_api_key', '')))
+        
+        # Load offline OCR settings
+        self.huggingface_enabled.setChecked(bool(s.get('huggingface_ocr_enabled', True)))
+        self.paddle_enabled.setChecked(bool(s.get('paddle_ocr_enabled', False)))
 
     def _collect_values(self) -> AppSettings:
         """Read control values into a new AppSettings dict."""
@@ -192,6 +312,14 @@ class SettingsDialog(QDialog):
         s['cognito_user_pool_id']    = self.pool_id_edit.text().strip()
         s['cognito_client_id']       = self.client_id_edit.text().strip()
         s['sync_interval_seconds']   = self.sync_interval_spin.value()
+        s['google_vision_credentials'] = self.gv_creds_edit.text().strip()
+        s['google_vision_credentials'] = self.gv_creds_edit.text().strip()
+        s['google_vision_api_key'] = self.gv_api_key_edit.text().strip()
+        s['azure_vision_api_key'] = self.azure_api_key_edit.text().strip()
+        s['azure_vision_endpoint'] = self.azure_endpoint_edit.text().strip()
+        s['ocrspace_api_key'] = self.ocrspace_api_key_edit.text().strip()
+        s['huggingface_ocr_enabled'] = self.huggingface_enabled.isChecked()
+        s['paddle_ocr_enabled'] = self.paddle_enabled.isChecked()
 
         return s
 

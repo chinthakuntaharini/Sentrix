@@ -1,0 +1,379 @@
+"""
+Vehicle Capture System
+
+Captures clear images of vehicles when license plates are detected.
+Avoids duplicate captures using intelligent vehicle tracking.
+"""
+
+import os
+import cv2
+import numpy as np
+import logging
+import time
+import uuid
+from datetime import datetime
+from typing import Dict, List, Tuple, Optional
+from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
+
+@dataclass
+class VehicleTracker:
+    """Track a vehicle across frames to avoid duplicate captures."""
+    vehicle_id: str
+    first_seen_frame: int
+    last_seen_frame: int
+    bbox_history: List[Tuple[int, int, int, int]]  # (x1, y1, x2, y2) history
+    best_detection: Optional[Dict] = None
+    captured: bool = False
+    capture_path: Optional[str] = None
+
+class VehicleCaptureSystem:
+    """
+    Smart vehicle capture system that saves clear images when plates are detected.
+    """
+    
+    def __init__(self, capture_dir: str = None):
+        # Create local capture directory with better organization
+        if capture_dir is None:
+            timestamp = datetime.now().strftime("%Y%m%d")
+            capture_dir = f"captured_vehicles/{timestamp}"
+        
+        self.capture_dir = os.path.abspath(capture_dir)  # Full local path
+        self.vehicle_trackers: Dict[str, VehicleTracker] = {}
+        self.frame_count = 0
+        
+        # Tracking parameters - MORE AGGRESSIVE CAPTURE
+        self.max_distance_threshold = 100  # Max pixels between same vehicle
+        self.min_confidence_for_capture = 0.5  # Lower threshold for more captures
+        self.min_plate_confidence = 0.3  # Lower threshold for plates
+        self.tracker_timeout_frames = 50  # Shorter timeout for faster processing
+        
+        # Create local directory structure
+        os.makedirs(self.capture_dir, exist_ok=True)
+        os.makedirs(os.path.join(self.capture_dir, "with_plates"), exist_ok=True)
+        os.makedirs(os.path.join(self.capture_dir, "no_plates"), exist_ok=True)
+        os.makedirs(os.path.join(self.capture_dir, "all_vehicles"), exist_ok=True)  # New: all vehicles
+        
+        logger.info(f"LOCAL vehicle capture initialized: {self.capture_dir}")
+        print(f"🔵 ALL VEHICLES will be captured locally to: {self.capture_dir}")
+        print(f"🔵 Capture Mode: EVERY VEHICLE (plate detection not required)")
+    
+    def process_detections(self, frame: np.ndarray, detections: List[Dict]) -> List[str]:
+        """
+        Process vehicle detections and capture clear images when appropriate.
+        
+        Args:
+            frame: Current video frame
+            detections: List of detection records with vehicle and plate info
+            
+        Returns:
+            List of paths to newly captured images
+        """
+        self.frame_count += 1
+        captured_paths = []
+        
+        # Update existing trackers
+        self._update_trackers()
+        
+        # Process each detection
+        for detection in detections:
+            if not self._should_process_detection(detection):
+                continue
+            
+            # Find or create tracker for this vehicle
+            tracker = self._find_or_create_tracker(detection)
+            
+            # Update tracker with current detection
+            self._update_tracker(tracker, detection)
+            
+            # Check if we should capture this vehicle
+            if self._should_capture_vehicle(tracker, detection):
+                capture_path = self._capture_vehicle_image(frame, detection, tracker)
+                if capture_path:
+                    captured_paths.append(capture_path)
+                    tracker.captured = True
+                    tracker.capture_path = capture_path
+                    logger.info(f"Vehicle captured: {capture_path}")
+        
+        return captured_paths
+    
+    def _should_process_detection(self, detection: Dict) -> bool:
+        """Check if detection meets minimum requirements for processing."""
+        bbox = detection.get('bbox', [])
+        if len(bbox) != 4:
+            return False
+        
+        vehicle_conf = detection.get('vehicle_confidence', 0)
+        if vehicle_conf < self.min_confidence_for_capture:
+            return False
+        
+        # Must have a reasonable vehicle size
+        x1, y1, x2, y2 = bbox
+        area = (x2 - x1) * (y2 - y1)
+        if area < 5000:  # Minimum vehicle area
+            return False
+        
+        return True
+    
+    def _find_or_create_tracker(self, detection: Dict) -> VehicleTracker:
+        """Find existing tracker for vehicle or create new one."""
+        bbox = detection['bbox']
+        x1, y1, x2, y2 = bbox
+        center_x = (x1 + x2) // 2
+        center_y = (y1 + y2) // 2
+        
+        # Look for existing tracker with similar position
+        for tracker in self.vehicle_trackers.values():
+            if self._is_same_vehicle(tracker, center_x, center_y):
+                return tracker
+        
+        # Create new tracker
+        vehicle_id = str(uuid.uuid4())[:8]
+        tracker = VehicleTracker(
+            vehicle_id=vehicle_id,
+            first_seen_frame=self.frame_count,
+            last_seen_frame=self.frame_count,
+            bbox_history=[bbox],
+            captured=False
+        )
+        
+        self.vehicle_trackers[vehicle_id] = tracker
+        logger.debug(f"New vehicle tracker created: {vehicle_id}")
+        return tracker
+    
+    def _is_same_vehicle(self, tracker: VehicleTracker, center_x: int, center_y: int) -> bool:
+        """Check if current position matches existing tracker."""
+        if not tracker.bbox_history:
+            return False
+        
+        # Get last known position
+        last_bbox = tracker.bbox_history[-1]
+        last_center_x = (last_bbox[0] + last_bbox[2]) // 2
+        last_center_y = (last_bbox[1] + last_bbox[3]) // 2
+        
+        # Calculate distance
+        distance = np.sqrt((center_x - last_center_x) ** 2 + (center_y - last_center_y) ** 2)
+        
+        return distance < self.max_distance_threshold
+    
+    def _update_tracker(self, tracker: VehicleTracker, detection: Dict):
+        """Update tracker with new detection information."""
+        tracker.last_seen_frame = self.frame_count
+        tracker.bbox_history.append(detection['bbox'])
+        
+        # Keep only recent history (last 10 positions)
+        if len(tracker.bbox_history) > 10:
+            tracker.bbox_history = tracker.bbox_history[-10:]
+        
+        # Update best detection if current is better
+        if self._is_better_detection(tracker.best_detection, detection):
+            tracker.best_detection = detection.copy()
+    
+    def _is_better_detection(self, current_best: Optional[Dict], new_detection: Dict) -> bool:
+        """Determine if new detection is better than current best."""
+        if current_best is None:
+            return True
+        
+        # Prioritize detections with license plates
+        current_has_plate = current_best.get('plate_number') is not None
+        new_has_plate = new_detection.get('plate_number') is not None
+        
+        if new_has_plate and not current_has_plate:
+            return True
+        elif current_has_plate and not new_has_plate:
+            return False
+        
+        # If both have plates, compare OCR confidence
+        if current_has_plate and new_has_plate:
+            current_plate_conf = current_best.get('plate_confidence', 0)
+            new_plate_conf = new_detection.get('plate_confidence', 0)
+            if new_plate_conf > current_plate_conf:
+                return True
+        
+        # Compare vehicle confidence
+        current_vehicle_conf = current_best.get('vehicle_confidence', 0)
+        new_vehicle_conf = new_detection.get('vehicle_confidence', 0)
+        
+        return new_vehicle_conf > current_vehicle_conf
+    
+    def _should_capture_vehicle(self, tracker: VehicleTracker, detection: Dict) -> bool:
+        """Determine if vehicle should be captured now - capture ALL vehicles once detected."""
+        # Already captured this vehicle
+        if tracker.captured:
+            return False
+        
+        # Vehicle must be tracked for at least 2 frames (stability check)
+        frames_tracked = self.frame_count - tracker.first_seen_frame
+        if frames_tracked < 2:
+            return False
+        
+        # Vehicle must meet minimum confidence threshold
+        vehicle_confidence = detection.get('vehicle_confidence', 0)
+        if vehicle_confidence < self.min_confidence_for_capture:
+            return False
+        
+        # Capture ALL vehicles that meet basic criteria
+        # No license plate detection required!
+        return True
+    
+    def _capture_vehicle_image(self, frame: np.ndarray, detection: Dict, tracker: VehicleTracker) -> Optional[str]:
+        """Capture and save vehicle image locally with metadata."""
+        try:
+            bbox = detection['bbox']
+            x1, y1, x2, y2 = bbox
+            
+            # Add padding around vehicle
+            padding = 30
+            h, w = frame.shape[:2]
+            x1 = max(0, x1 - padding)
+            y1 = max(0, y1 - padding)
+            x2 = min(w, x2 + padding)
+            y2 = min(h, y2 + padding)
+            
+            # Extract vehicle image
+            vehicle_image = frame[y1:y2, x1:x2]
+            
+            if vehicle_image.size == 0:
+                return None
+            
+            # Create local filename with metadata
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]  # Include milliseconds
+            plate_number = detection.get('plate_number', '')
+            vehicle_type = detection.get('vehicle_type', 'vehicle')
+            confidence = detection.get('plate_confidence', 0)
+            vehicle_conf = detection.get('vehicle_confidence', 0)
+            
+            # Always save to all_vehicles directory, plus categorized directories
+            base_filename = f"{timestamp}_{vehicle_type}_v{vehicle_conf:.0f}_{tracker.vehicle_id}"
+            
+            if plate_number and len(plate_number) >= 4:
+                # Vehicle with detected plate - save in both places
+                safe_plate = ''.join(c for c in plate_number if c.isalnum())
+                categorized_subdir = "with_plates"
+                categorized_filename = f"{timestamp}_{safe_plate}_{vehicle_type}_conf{confidence:.0f}_{tracker.vehicle_id}.jpg"
+                base_filename += f"_PLATE_{safe_plate}.jpg"
+            else:
+                # Vehicle without detected plate
+                categorized_subdir = "no_plates"
+                categorized_filename = f"{timestamp}_{vehicle_type}_noplate_{tracker.vehicle_id}.jpg"
+                base_filename += "_NOPLATE.jpg"
+            
+            # Save to main all_vehicles directory
+            main_filepath = os.path.join(self.capture_dir, "all_vehicles", base_filename)
+            
+            # Save to categorized directory
+            categorized_filepath = os.path.join(self.capture_dir, categorized_subdir, categorized_filename)
+            
+            # Save image to both locations
+            success1 = cv2.imwrite(main_filepath, vehicle_image)
+            success2 = cv2.imwrite(categorized_filepath, vehicle_image)
+            
+            if not (success1 and success2):
+                logger.error(f"Failed to save image locally")
+                return None
+            
+            # Save metadata for both files
+            main_metadata_path = main_filepath.replace('.jpg', '_info.txt')
+            categorized_metadata_path = categorized_filepath.replace('.jpg', '_info.txt')
+            
+            self._save_metadata_local(main_metadata_path, detection, tracker, main_filepath)
+            self._save_metadata_local(categorized_metadata_path, detection, tracker, categorized_filepath)
+            
+            # Log successful local save
+            file_size = os.path.getsize(main_filepath) / 1024  # KB
+            plate_info = f"[{plate_number}]" if plate_number else "[NO PLATE]"
+            logger.info(f"LOCAL SAVE: {base_filename} {plate_info} ({file_size:.1f} KB)")
+            
+            return main_filepath
+            
+        except Exception as e:
+            logger.error(f"Error capturing vehicle image locally: {e}")
+            return None
+    
+    def _save_metadata_local(self, metadata_path: str, detection: Dict, tracker: VehicleTracker, image_path: str):
+        """Save detection metadata to local text file."""
+        try:
+            with open(metadata_path, 'w', encoding='utf-8') as f:
+                f.write("SENTRIX VEHICLE CAPTURE - LOCAL STORAGE\n")
+                f.write("=" * 45 + "\n")
+                f.write(f"Capture Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+                f.write(f"Local Image Path: {image_path}\n")
+                f.write(f"Vehicle ID: {tracker.vehicle_id}\n")
+                f.write(f"Frame Number: {self.frame_count}\n")
+                f.write(f"Tracking Duration: {self.frame_count - tracker.first_seen_frame} frames\n")
+                f.write(f"\nVEHICLE DETECTION:\n")
+                f.write(f"├─ License Plate: {detection.get('plate_number', 'Not Detected')}\n")
+                f.write(f"├─ Plate Confidence: {detection.get('plate_confidence', 0):.1%}\n")
+                f.write(f"├─ OCR Method: {detection.get('ocr_method', 'N/A')}\n")
+                f.write(f"├─ Vehicle Type: {detection.get('vehicle_type', 'Unknown')}\n")
+                f.write(f"├─ Vehicle Confidence: {detection.get('vehicle_confidence', 0):.1%}\n")
+                f.write(f"├─ Color: {detection.get('color', 'Unknown')}\n")
+                f.write(f"├─ Make: {detection.get('make', 'Unknown')}\n")
+                f.write(f"├─ Model: {detection.get('model', 'Unknown')}\n")
+                f.write(f"└─ Bounding Box: {detection.get('bbox', [])}\n")
+                f.write(f"\nSTORAGE INFO:\n")
+                f.write(f"├─ Storage Type: LOCAL (No Cloud Upload)\n")
+                f.write(f"├─ Directory: {os.path.dirname(image_path)}\n")
+                f.write(f"└─ File Size: {os.path.getsize(image_path) / 1024:.1f} KB\n")
+                
+        except Exception as e:
+            logger.warning(f"Error saving local metadata: {e}")
+    
+    def _update_trackers(self):
+        """Remove old trackers and update status."""
+        # Remove trackers that haven't been seen recently
+        expired_trackers = []
+        for vehicle_id, tracker in self.vehicle_trackers.items():
+            frames_since_seen = self.frame_count - tracker.last_seen_frame
+            if frames_since_seen > self.tracker_timeout_frames:
+                expired_trackers.append(vehicle_id)
+        
+        for vehicle_id in expired_trackers:
+            tracker = self.vehicle_trackers.pop(vehicle_id)
+            logger.debug(f"Tracker expired: {vehicle_id} (captured: {tracker.captured})")
+    
+    def get_capture_stats(self) -> Dict:
+        """Get statistics about captured vehicles."""
+        total_trackers = len(self.vehicle_trackers)
+        captured_count = sum(1 for t in self.vehicle_trackers.values() if t.captured)
+        
+        return {
+            'total_vehicles_tracked': total_trackers,
+            'vehicles_captured': captured_count,
+            'capture_rate': captured_count / max(1, total_trackers),
+            'frames_processed': self.frame_count
+        }
+    
+    def cleanup(self):
+        """Cleanup resources."""
+        stats = self.get_capture_stats()
+        logger.info(f"Vehicle capture system cleanup: {stats}")
+        self.vehicle_trackers.clear()
+
+
+if __name__ == "__main__":
+    # Test the capture system
+    capture_system = VehicleCaptureSystem("test_captures")
+    
+    # Create dummy detections for testing
+    test_detections = [
+        {
+            'bbox': [100, 100, 300, 200],
+            'vehicle_confidence': 0.8,
+            'vehicle_type': 'car',
+            'plate_number': 'MH12AB1234',
+            'plate_confidence': 0.9,
+            'ocr_method': 'EasyOCR'
+        }
+    ]
+    
+    # Create dummy frame
+    test_frame = np.ones((480, 640, 3), dtype=np.uint8) * 128
+    
+    # Test capture
+    captured = capture_system.process_detections(test_frame, test_detections)
+    print(f"Captured images: {captured}")
+    
+    stats = capture_system.get_capture_stats()
+    print(f"Stats: {stats}")

@@ -38,6 +38,15 @@ class AppSettings(TypedDict):
     # Sync configuration
     sync_interval_seconds: int
 
+    # OCR API configurations
+    google_vision_credentials: str   # path to service account JSON key file
+    google_vision_api_key: str       # Google Vision API key
+    azure_vision_api_key: str        # Azure Computer Vision API key
+    azure_vision_endpoint: str       # Azure Computer Vision endpoint
+    ocrspace_api_key: str           # OCR.Space API key
+    huggingface_ocr_enabled: bool   # Enable Hugging Face OCR
+    paddle_ocr_enabled: bool        # Enable PaddleOCR
+
 # Default settings
 DEFAULT_SETTINGS: AppSettings = {
     "camera_source": "3",
@@ -52,7 +61,14 @@ DEFAULT_SETTINGS: AppSettings = {
     "aws_region": "us-east-1",
     "cognito_user_pool_id": "",
     "cognito_client_id": "",
-    "sync_interval_seconds": 60
+    "sync_interval_seconds": 60,
+    "google_vision_credentials": "",
+    "google_vision_api_key": "",
+    "azure_vision_api_key": "",
+    "azure_vision_endpoint": "",
+    "ocrspace_api_key": "",
+    "huggingface_ocr_enabled": True,
+    "paddle_ocr_enabled": True,
 }
 
 def get_settings_path() -> Path:

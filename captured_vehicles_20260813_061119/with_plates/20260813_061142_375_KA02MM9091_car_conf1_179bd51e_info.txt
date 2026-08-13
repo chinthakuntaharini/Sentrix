@@ -1,0 +1,23 @@
+SENTRIX VEHICLE CAPTURE - LOCAL STORAGE
+=============================================
+Capture Time: 2026-08-13 06:11:42
+Local Image Path: C:\Users\Vedanth Raj\Downloads\Sentrix\captured_vehicles_20260813_061119\with_plates\20260813_061142_375_KA02MM9091_car_conf1_179bd51e.jpg
+Vehicle ID: 179bd51e
+Frame Number: 36
+Tracking Duration: 16 frames
+
+VEHICLE DETECTION:
+├─ License Plate: KA02MM9091
+├─ Plate Confidence: 88.5%
+├─ OCR Method: EasyOCR (whole vehicle)
+├─ Vehicle Type: car
+├─ Vehicle Confidence: 92.5%
+├─ Color: gray
+├─ Make: mahindra
+├─ Model: scorpio
+└─ Bounding Box: [432, 261, 854, 582]
+
+STORAGE INFO:
+├─ Storage Type: LOCAL (No Cloud Upload)
+├─ Directory: C:\Users\Vedanth Raj\Downloads\Sentrix\captured_vehicles_20260813_061119\with_plates
+└─ File Size: 112.1 KB
