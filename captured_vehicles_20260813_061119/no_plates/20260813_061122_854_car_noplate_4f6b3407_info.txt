@@ -1,0 +1,23 @@
+SENTRIX VEHICLE CAPTURE - LOCAL STORAGE
+=============================================
+Capture Time: 2026-08-13 06:11:22
+Local Image Path: C:\Users\Vedanth Raj\Downloads\Sentrix\captured_vehicles_20260813_061119\no_plates\20260813_061122_854_car_noplate_4f6b3407.jpg
+Vehicle ID: 4f6b3407
+Frame Number: 6
+Tracking Duration: 5 frames
+
+VEHICLE DETECTION:
+├─ License Plate: None
+├─ Plate Confidence: 0.0%
+├─ OCR Method: failed
+├─ Vehicle Type: car
+├─ Vehicle Confidence: 67.1%
+├─ Color: gray
+├─ Make: maruti
+├─ Model: swift
+└─ Bounding Box: [206, 267, 514, 449]
+
+STORAGE INFO:
+├─ Storage Type: LOCAL (No Cloud Upload)
+├─ Directory: C:\Users\Vedanth Raj\Downloads\Sentrix\captured_vehicles_20260813_061119\no_plates
+└─ File Size: 60.1 KB

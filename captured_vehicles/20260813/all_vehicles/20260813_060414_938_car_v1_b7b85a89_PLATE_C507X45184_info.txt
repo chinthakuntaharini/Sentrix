@@ -1,0 +1,23 @@
+SENTRIX VEHICLE CAPTURE - LOCAL STORAGE
+=============================================
+Capture Time: 2026-08-13 06:04:14
+Local Image Path: C:\Users\Vedanth Raj\Downloads\Sentrix\captured_vehicles\20260813\all_vehicles\20260813_060414_938_car_v1_b7b85a89_PLATE_C507X45184.jpg
+Vehicle ID: b7b85a89
+Frame Number: 3
+Tracking Duration: 2 frames
+
+VEHICLE DETECTION:
+├─ License Plate: C507X45184
+├─ Plate Confidence: 94.0%
+├─ OCR Method: OCR.Space
+├─ Vehicle Type: car
+├─ Vehicle Confidence: 65.0%
+├─ Color: None
+├─ Make: None
+├─ Model: None
+└─ Bounding Box: [1431, 452, 2056, 1044]
+
+STORAGE INFO:
+├─ Storage Type: LOCAL (No Cloud Upload)
+├─ Directory: C:\Users\Vedanth Raj\Downloads\Sentrix\captured_vehicles\20260813\all_vehicles
+└─ File Size: 220.6 KB

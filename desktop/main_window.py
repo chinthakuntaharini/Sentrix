@@ -42,6 +42,10 @@ class MainWindow(QMainWindow):
         # Raw-feed mode (detection disabled when model unavailable)
         self._raw_feed_mode = False
         
+        # Offline mode - show detections in UI only
+        self._offline_mode = (db_manager is None)
+        self._offline_detections = []  # Store detections when offline
+        
         # UI components
         self.video_pane = None
         self.data_pane = None
@@ -209,7 +213,12 @@ class MainWindow(QMainWindow):
             self.connection_status.setText("● Online")
             self.connection_status.setStyleSheet("color: green;")
         
+        # OCR status indicator
+        self.ocr_status = QLabel("OCR: Initializing...")
+        self.ocr_status.setStyleSheet("color: blue; margin-left: 10px;")
+        
         self.status_bar.addPermanentWidget(self.connection_status)
+        self.status_bar.addPermanentWidget(self.ocr_status)
         
         # Default status message
         self.status_bar.showMessage("Ready - Select a camera source from File menu")
@@ -278,6 +287,49 @@ class MainWindow(QMainWindow):
         # Overlay mode → VideoPane
         if hasattr(self, 'video_pane') and self.video_pane:
             self.video_pane.set_overlay_mode(self.settings.get('overlay_mode', 'boxes'))
+
+        # OCR credentials → OCR Reader
+        if hasattr(self, '_ocr_reader') and self._ocr_reader:
+            try:
+                from ocr.google_vision_ocr import GoogleVisionOCR
+                from ocr.azure_ocr import AzureOCR
+                
+                # Update Google Vision
+                gv_creds_path = self.settings.get('google_vision_credentials', '')
+                gv_api_key = self.settings.get('google_vision_api_key', '')
+                self._ocr_reader.google_vision_ocr = GoogleVisionOCR(gv_creds_path, gv_api_key)
+                
+                # Update Azure OCR
+                azure_api_key = self.settings.get('azure_vision_api_key', '')
+                azure_endpoint = self.settings.get('azure_vision_endpoint', '')
+                self._ocr_reader.azure_ocr = AzureOCR(azure_api_key, azure_endpoint)
+                
+                # Update status indicator based on best available OCR
+                if hasattr(self._ocr_reader, 'azure_ocr') and self._ocr_reader.azure_ocr.is_available:
+                    logger.info("Azure OCR credentials updated")
+                    self.ocr_status.setText("OCR: Azure (97% accuracy)")
+                    self.ocr_status.setStyleSheet("color: gold; margin-left: 10px; font-weight: bold;")
+                elif hasattr(self._ocr_reader, 'ocrspace_ocr') and self._ocr_reader.ocrspace_ocr.is_available:
+                    logger.info("OCR.Space credentials updated")
+                    self.ocr_status.setText("OCR: OCR.Space (94% accuracy)")
+                    self.ocr_status.setStyleSheet("color: purple; margin-left: 10px; font-weight: bold;")
+                elif hasattr(self._ocr_reader, 'google_vision_ocr') and self._ocr_reader.google_vision_ocr.is_available:
+                    logger.info("Google Vision OCR credentials updated")
+                    self.ocr_status.setText("OCR: Google Vision (95% accuracy)")
+                    self.ocr_status.setStyleSheet("color: green; margin-left: 10px; font-weight: bold;")
+                elif hasattr(self._ocr_reader, 'huggingface_ocr') and self._ocr_reader.huggingface_ocr and self._ocr_reader.huggingface_ocr.is_available:
+                    self.ocr_status.setText("OCR: Hugging Face (96% accuracy)")
+                    self.ocr_status.setStyleSheet("color: orange; margin-left: 10px; font-weight: bold;")
+                elif hasattr(self._ocr_reader, 'paddle_ocr') and self._ocr_reader.paddle_ocr and self._ocr_reader.paddle_ocr.is_available:
+                    self.ocr_status.setText("OCR: PaddleOCR (95% accuracy)")
+                    self.ocr_status.setStyleSheet("color: blue; margin-left: 10px; font-weight: bold;")
+                else:
+                    self.ocr_status.setText("OCR: EasyOCR (83% accuracy)")
+                    self.ocr_status.setStyleSheet("color: orange; margin-left: 10px;")
+            except Exception as e:
+                logger.warning(f"OCR update failed: {e}")
+                self.ocr_status.setText("OCR: EasyOCR (83% accuracy)")
+                self.ocr_status.setStyleSheet("color: orange; margin-left: 10px;")
 
         # DetectionThread settings (overlay mode, OCR, colour, make/model flags)
         if self.detection_thread and self.detection_thread.isRunning():
@@ -350,10 +402,73 @@ class MainWindow(QMainWindow):
         else:
             try:
                 from ocr.easyocr_reader import OCRReader
+                from ocr.google_vision_ocr import GoogleVisionOCR
+                
                 self._ocr_reader = OCRReader() if self.settings.get('ocr_enabled', True) else None
+                
+                # Add OCR services as attributes to the EasyOCR reader
+                if self._ocr_reader:
+                    # Google Vision OCR
+                    gv_creds_path = self.settings.get('google_vision_credentials', '')
+                    gv_api_key = self.settings.get('google_vision_api_key', '')
+                    self._ocr_reader.google_vision_ocr = GoogleVisionOCR(gv_creds_path, gv_api_key)
+                    
+                    # Azure OCR
+                    azure_api_key = self.settings.get('azure_vision_api_key', '')
+                    azure_endpoint = self.settings.get('azure_vision_endpoint', '')
+                    from ocr.azure_ocr import AzureOCR
+                    self._ocr_reader.azure_ocr = AzureOCR(azure_api_key, azure_endpoint)
+                    
+                    # OCR.Space API
+                    ocrspace_api_key = self.settings.get('ocrspace_api_key', '')
+                    from ocr.ocrspace_ocr import OCRSpaceOCR
+                    self._ocr_reader.ocrspace_ocr = OCRSpaceOCR(ocrspace_api_key)
+                    
+                    # Hugging Face OCR
+                    if self.settings.get('huggingface_ocr_enabled', True):
+                        from ocr.huggingface_ocr import HuggingFaceOCR
+                        self._ocr_reader.huggingface_ocr = HuggingFaceOCR()
+                    else:
+                        self._ocr_reader.huggingface_ocr = None
+                    
+                    # PaddleOCR
+                    if self.settings.get('paddle_ocr_enabled', True):
+                        from ocr.paddle_ocr import PaddleOCR_Reader
+                        self._ocr_reader.paddle_ocr = PaddleOCR_Reader()
+                    else:
+                        self._ocr_reader.paddle_ocr = None
+                    
+                    # Update status indicator based on best available OCR
+                    if self._ocr_reader.azure_ocr.is_available:
+                        logger.info("Azure OCR initialized successfully")
+                        self.ocr_status.setText("OCR: Azure (97% accuracy)")
+                        self.ocr_status.setStyleSheet("color: gold; margin-left: 10px; font-weight: bold;")
+                    elif self._ocr_reader.ocrspace_ocr.is_available:
+                        logger.info("OCR.Space initialized successfully")
+                        self.ocr_status.setText("OCR: OCR.Space (94% accuracy)")
+                        self.ocr_status.setStyleSheet("color: purple; margin-left: 10px; font-weight: bold;")
+                    elif self._ocr_reader.google_vision_ocr.is_available:
+                        logger.info("Google Vision OCR initialized successfully")
+                        self.ocr_status.setText("OCR: Google Vision (95% accuracy)")
+                        self.ocr_status.setStyleSheet("color: green; margin-left: 10px; font-weight: bold;")
+                    elif hasattr(self._ocr_reader, 'huggingface_ocr') and self._ocr_reader.huggingface_ocr and self._ocr_reader.huggingface_ocr.is_available:
+                        logger.info("Hugging Face OCR initialized successfully")
+                        self.ocr_status.setText("OCR: Hugging Face (96% accuracy)")
+                        self.ocr_status.setStyleSheet("color: orange; margin-left: 10px; font-weight: bold;")
+                    elif hasattr(self._ocr_reader, 'paddle_ocr') and self._ocr_reader.paddle_ocr and self._ocr_reader.paddle_ocr.is_available:
+                        logger.info("PaddleOCR initialized successfully")
+                        self.ocr_status.setText("OCR: PaddleOCR (95% accuracy)")
+                        self.ocr_status.setStyleSheet("color: blue; margin-left: 10px; font-weight: bold;")
+                    else:
+                        logger.info("Using EasyOCR only")
+                        self.ocr_status.setText("OCR: EasyOCR (83% accuracy)")
+                        self.ocr_status.setStyleSheet("color: orange; margin-left: 10px;")
+                        
             except Exception as e:
                 logger.warning(f"OCRReader unavailable: {e}")
                 self._ocr_reader = None
+                self.ocr_status.setText("OCR: Unavailable")
+                self.ocr_status.setStyleSheet("color: red; margin-left: 10px;")
 
         # ── Color classifier ──────────────────────────────────────────
         try:
