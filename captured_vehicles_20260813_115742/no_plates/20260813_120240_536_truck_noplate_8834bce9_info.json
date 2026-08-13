@@ -1,0 +1,32 @@
+{
+  "capture_info": {
+    "timestamp": "2026-08-13T12:02:40.541016",
+    "image_path": "C:\\Users\\Vedanth Raj\\Downloads\\Sentrix\\captured_vehicles_20260813_115742\\no_plates\\20260813_120240_536_truck_noplate_8834bce9.jpg",
+    "file_size_kb": 17.7,
+    "vehicle_id": "8834bce9",
+    "frame_number": 17,
+    "tracking_duration_frames": 10
+  },
+  "vehicle_detection": {
+    "plate_number": null,
+    "plate_confidence": 0.0,
+    "ocr_method": "failed",
+    "vehicle_type": "truck",
+    "vehicle_confidence": 0.618,
+    "color": null,
+    "make": null,
+    "model": null,
+    "bounding_box": [
+      782,
+      218,
+      996,
+      379
+    ]
+  },
+  "storage_info": {
+    "storage_type": "LOCAL",
+    "directory": "C:\\Users\\Vedanth Raj\\Downloads\\Sentrix\\captured_vehicles_20260813_115742\\no_plates",
+    "aws_processing_enabled": false,
+    "capture_system_version": "2.0"
+  }
+}

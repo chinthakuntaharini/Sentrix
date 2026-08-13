@@ -1,0 +1,32 @@
+{
+  "capture_info": {
+    "timestamp": "2026-08-13T12:01:15.826862",
+    "image_path": "C:\\Users\\Vedanth Raj\\Downloads\\Sentrix\\captured_vehicles_20260813_115742\\all_vehicles\\20260813_120115_811_truck_c86_f45f6be0_noplate.jpg",
+    "file_size_kb": 156.3,
+    "vehicle_id": "f45f6be0",
+    "frame_number": 12,
+    "tracking_duration_frames": 11
+  },
+  "vehicle_detection": {
+    "plate_number": null,
+    "plate_confidence": 0.0,
+    "ocr_method": "failed",
+    "vehicle_type": "truck",
+    "vehicle_confidence": 0.864,
+    "color": "gray",
+    "make": "toyota",
+    "model": "innova",
+    "bounding_box": [
+      1,
+      185,
+      789,
+      715
+    ]
+  },
+  "storage_info": {
+    "storage_type": "LOCAL",
+    "directory": "C:\\Users\\Vedanth Raj\\Downloads\\Sentrix\\captured_vehicles_20260813_115742\\all_vehicles",
+    "aws_processing_enabled": false,
+    "capture_system_version": "2.0"
+  }
+}

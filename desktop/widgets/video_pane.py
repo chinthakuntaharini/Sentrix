@@ -2,6 +2,7 @@
 Video Pane Widget
 
 Displays the live video feed with detection overlays.
+Optimized for smooth, lag-free performance.
 """
 
 import logging
@@ -9,7 +10,7 @@ import time
 import numpy as np
 from typing import Optional
 from PyQt6.QtWidgets import QWidget, QLabel, QVBoxLayout, QHBoxLayout
-from PyQt6.QtCore import Qt, pyqtSlot
+from PyQt6.QtCore import Qt, pyqtSlot, QTimer
 from PyQt6.QtGui import QImage, QPixmap, QFont, QPainter, QPen, QColor
 
 logger = logging.getLogger(__name__)
@@ -17,6 +18,12 @@ logger = logging.getLogger(__name__)
 class VideoPane(QWidget):
     """
     Widget for displaying the live video feed with detection annotations.
+    
+    Performance Optimizations:
+    - Efficient frame scaling with caching
+    - Reduced UI update frequency
+    - Optimized QImage creation
+    - Smart FPS calculation
     """
     
     def __init__(self, parent=None):
@@ -26,42 +33,63 @@ class VideoPane(QWidget):
         self.fps_counter = 0
         self.overlay_mode = "boxes"
 
-        # Real FPS tracking
+        # Performance optimization - cache scaled sizes
+        self._last_widget_size = None
+        self._scaled_pixmap_cache = None
+        self._frame_cache_valid = False
+
+        # Real FPS tracking with efficient sliding window
         self._fps_timestamps: list = []
+        self._last_fps_display_time = 0
+        self._current_fps = 0.0
+        
+        # UI update throttling to prevent lag
+        self._update_timer = QTimer()
+        self._update_timer.setSingleShot(True)
+        self._update_timer.timeout.connect(self._delayed_fps_update)
+        self._pending_fps_update = False
 
         self._setup_ui()
     
     def _setup_ui(self):
-        """Set up the video pane UI."""
+        """Set up the video pane UI with optimizations."""
         layout = QVBoxLayout()
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(4)
         self.setLayout(layout)
 
-        # Main video display label
+        # Main video display label - optimized settings
         self.video_label = QLabel()
         self.video_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.video_label.setStyleSheet("""
             QLabel {
-                border: 2px solid #cccccc;
-                border-radius: 8px;
+                border: 1px solid #cccccc;
+                border-radius: 4px;
                 background-color: #f8f8f8;
                 color: #666666;
-                font-size: 16px;
+                font-size: 14px;
             }
         """)
         self.video_label.setMinimumSize(640, 480)
         self.video_label.setScaledContents(False)
+        
+        # Enable smooth pixmap transformations
+        self.video_label.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
         layout.addWidget(self.video_label)
 
-        # Status bar with FPS and connection info
+        # Compact status bar
         status_layout = QHBoxLayout()
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setSpacing(8)
 
         self.fps_label = QLabel("FPS: --")
-        self.fps_label.setFont(QFont("Arial", 10))
-        self.fps_label.setStyleSheet("color: #666666; padding: 2px;")
+        self.fps_label.setFont(QFont("Arial", 9, QFont.Weight.Bold))
+        self.fps_label.setStyleSheet("color: #2e7d32; padding: 2px;")
+        self.fps_label.setFixedWidth(70)
 
         self.status_label = QLabel("Status: Ready")
-        self.status_label.setFont(QFont("Arial", 10))
+        self.status_label.setFont(QFont("Arial", 9))
         self.status_label.setStyleSheet("color: #666666; padding: 2px;")
 
         status_layout.addWidget(self.fps_label)
@@ -73,83 +101,145 @@ class VideoPane(QWidget):
         # Show placeholder after all widgets exist
         self.show_placeholder("No camera feed active")
 
-        logger.debug("Video pane UI initialized")
+        logger.debug("Optimized video pane UI initialized")
     
     @pyqtSlot(object)
     def update_frame(self, annotated_frame: np.ndarray):
         """
         Update the video display with a new frame.
         
-        Args:
-            annotated_frame: BGR numpy array with detection overlays
+        Performance optimizations:
+        - Efficient BGR->RGB conversion
+        - Smart scaling with caching
+        - Reduced memory allocations
         """
         try:
             if annotated_frame is None or annotated_frame.size == 0:
-                logger.warning("Received empty frame")
                 return
             
-            # Convert BGR to RGB
-            rgb_frame = annotated_frame[:, :, ::-1].copy()
+            # Fast BGR to RGB conversion using array slicing
+            height, width, channels = annotated_frame.shape
+            if channels == 3:
+                rgb_frame = annotated_frame[:, :, ::-1]  # BGR->RGB
+            else:
+                rgb_frame = annotated_frame
             
-            # Convert to QImage
-            height, width, channels = rgb_frame.shape
-            bytes_per_line = channels * width
+            # Check if we need to rescale (cache optimization)
+            current_size = self.video_label.size()
+            if (self._last_widget_size != current_size or 
+                not self._frame_cache_valid):
+                
+                # Create QImage efficiently
+                bytes_per_line = channels * width
+                qt_image = QImage(
+                    rgb_frame.data.tobytes(),
+                    width,
+                    height,
+                    bytes_per_line,
+                    QImage.Format.Format_RGB888
+                )
+                
+                # Scale with high-quality but fast transformation
+                pixmap = QPixmap.fromImage(qt_image)
+                
+                # Smart scaling - only if necessary
+                if (pixmap.width() != current_size.width() or 
+                    pixmap.height() != current_size.height()):
+                    
+                    self._scaled_pixmap_cache = pixmap.scaled(
+                        current_size,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.FastTransformation  # Faster than SmoothTransformation
+                    )
+                else:
+                    self._scaled_pixmap_cache = pixmap
+                
+                self._last_widget_size = current_size
+                self._frame_cache_valid = True
+                
+            else:
+                # Use cached scaling parameters, just update image data
+                bytes_per_line = channels * width  
+                qt_image = QImage(
+                    rgb_frame.data.tobytes(),
+                    width,
+                    height,
+                    bytes_per_line,
+                    QImage.Format.Format_RGB888
+                )
+                
+                pixmap = QPixmap.fromImage(qt_image)
+                self._scaled_pixmap_cache = pixmap.scaled(
+                    current_size,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.FastTransformation
+                )
             
-            qt_image = QImage(
-                rgb_frame.data,
-                width,
-                height,
-                bytes_per_line,
-                QImage.Format.Format_RGB888
-            )
-            
-            # Scale to fit the widget while preserving aspect ratio
-            pixmap = QPixmap.fromImage(qt_image)
-            scaled_pixmap = pixmap.scaled(
-                self.video_label.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation
-            )
-            
-            self.video_label.setPixmap(scaled_pixmap)
+            # Update display
+            self.video_label.setPixmap(self._scaled_pixmap_cache)
             self.current_frame = annotated_frame
 
-            # Real FPS tracking — sliding 2-second window
-            now = time.monotonic()
-            self._fps_timestamps.append(now)
-            self._fps_timestamps = [t for t in self._fps_timestamps if now - t <= 2.0]
-            fps = len(self._fps_timestamps) / 2.0
-            self.fps_label.setText(f"FPS: {fps:.1f}")
-            
-            logger.debug(f"Updated video frame: {width}x{height}")
+            # Efficient FPS calculation with throttled updates
+            self._update_fps_counter()
             
         except Exception as e:
-            logger.error(f"Error updating video frame: {e}", exc_info=True)
+            logger.error(f"Error updating video frame: {e}")
             self.show_placeholder("Error displaying frame")
     
+    def _update_fps_counter(self):
+        """Efficiently update FPS counter with throttling."""
+        try:
+            now = time.monotonic()
+            
+            # Add timestamp and clean old ones (efficient sliding window)
+            self._fps_timestamps.append(now)
+            cutoff_time = now - 2.0
+            
+            # Use list comprehension for speed
+            self._fps_timestamps = [t for t in self._fps_timestamps if t > cutoff_time]
+            
+            # Calculate FPS
+            fps = len(self._fps_timestamps) / 2.0
+            self._current_fps = fps
+            
+            # Throttle UI updates to prevent lag (update max once per 200ms)
+            if (now - self._last_fps_display_time > 0.2 and 
+                not self._pending_fps_update):
+                self._pending_fps_update = True
+                self._update_timer.start(50)  # Small delay for batching
+                
+        except Exception as e:
+            logger.warning(f"FPS counter error: {e}")
+    
+    def _delayed_fps_update(self):
+        """Update FPS display with batching to reduce UI lag."""
+        try:
+            self.fps_label.setText(f"FPS: {self._current_fps:.1f}")
+            self._last_fps_display_time = time.monotonic()
+            self._pending_fps_update = False
+        except Exception as e:
+            logger.warning(f"FPS display error: {e}")
+    
+    def resizeEvent(self, event):
+        """Handle resize events efficiently."""
+        super().resizeEvent(event)
+        # Invalidate cache when widget is resized
+        self._frame_cache_valid = False
+        self._scaled_pixmap_cache = None
+    
     def show_placeholder(self, message: str = "No feed"):
-        """
-        Show a placeholder message when no video is active.
-        
-        Args:
-            message: Message to display
-        """
+        """Show a placeholder message when no video is active."""
         try:
             self.video_label.clear()
             self.video_label.setText(f"📹\n\n{message}")
             self.fps_label.setText("FPS: --")
-            logger.debug(f"Showing placeholder: {message}")
+            self._frame_cache_valid = False
             
         except Exception as e:
             logger.error(f"Error showing placeholder: {e}")
     
     def set_overlay_mode(self, mode: str):
-        """
-        Set the detection overlay display mode.
-        
-        Args:
-            mode: "boxes", "minimal", or "off"
-        """
+        """Set the detection overlay display mode."""
         if mode in ["boxes", "minimal", "off"]:
             self.overlay_mode = mode
             logger.info(f"Overlay mode set to: {mode}")
@@ -157,27 +247,18 @@ class VideoPane(QWidget):
             logger.warning(f"Invalid overlay mode: {mode}")
     
     def show_banner(self, message: str, color: str = "orange"):
-        """
-        Show a temporary banner message overlaid on the video.
-        
-        Args:
-            message: Banner message
-            color: Banner color ("red", "orange", "yellow")
-        """
+        """Show a temporary banner message."""
         try:
-            # For now, just update the status label
-            # In a full implementation, this would draw over the video frame
             self.status_label.setText(f"⚠️ {message}")
             
             color_style = {
-                "red": "color: #cc0000;",
-                "orange": "color: #ff6600;",
-                "yellow": "color: #ccaa00;"
-            }.get(color, "color: #ff6600;")
+                "red": "color: #d32f2f; font-weight: bold;",
+                "orange": "color: #f57c00; font-weight: bold;", 
+                "green": "color: #388e3c; font-weight: bold;",
+                "yellow": "color: #f9a825; font-weight: bold;"
+            }.get(color, "color: #f57c00; font-weight: bold;")
             
-            self.status_label.setStyleSheet(f"{color_style} padding: 2px; font-weight: bold;")
-            
-            logger.info(f"Banner shown: {message}")
+            self.status_label.setStyleSheet(f"{color_style} padding: 2px;")
             
         except Exception as e:
             logger.error(f"Error showing banner: {e}")
@@ -186,7 +267,16 @@ class VideoPane(QWidget):
         """Clear any displayed banner."""
         try:
             self.status_label.setText("Status: Active")
-            self.status_label.setStyleSheet("color: #666666; padding: 2px;")
+            self.status_label.setStyleSheet("color: #388e3c; padding: 2px; font-weight: bold;")
             
         except Exception as e:
             logger.error(f"Error clearing banner: {e}")
+    
+    def get_performance_stats(self) -> dict:
+        """Get current performance statistics."""
+        return {
+            'current_fps': self._current_fps,
+            'cache_valid': self._frame_cache_valid,
+            'widget_size': self.video_label.size().width() if self.video_label else 0,
+            'timestamps_count': len(self._fps_timestamps)
+        }

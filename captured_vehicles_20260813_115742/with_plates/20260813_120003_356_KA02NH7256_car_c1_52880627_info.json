@@ -1,0 +1,32 @@
+{
+  "capture_info": {
+    "timestamp": "2026-08-13T12:00:03.361671",
+    "image_path": "C:\\Users\\Vedanth Raj\\Downloads\\Sentrix\\captured_vehicles_20260813_115742\\with_plates\\20260813_120003_356_KA02NH7256_car_c1_52880627.jpg",
+    "file_size_kb": 33.9,
+    "vehicle_id": "52880627",
+    "frame_number": 9,
+    "tracking_duration_frames": 5
+  },
+  "vehicle_detection": {
+    "plate_number": "KA02NH7256",
+    "plate_confidence": 0.94,
+    "ocr_method": "OCR.Space",
+    "vehicle_type": "car",
+    "vehicle_confidence": 0.889,
+    "color": "gray",
+    "make": "mahindra",
+    "model": "xuv300",
+    "bounding_box": [
+      900,
+      245,
+      1172,
+      517
+    ]
+  },
+  "storage_info": {
+    "storage_type": "LOCAL",
+    "directory": "C:\\Users\\Vedanth Raj\\Downloads\\Sentrix\\captured_vehicles_20260813_115742\\with_plates",
+    "aws_processing_enabled": false,
+    "capture_system_version": "2.0"
+  }
+}
