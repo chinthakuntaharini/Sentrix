@@ -84,8 +84,13 @@ class DetectionThread(QThread):
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 capture_dir = f"captured_vehicles_{timestamp}"
                 
-                self.vehicle_capture_system = VehicleCaptureSystem(capture_dir)
-                logger.info("Vehicle capture system initialized")
+                # Initialize with AWS processing based on settings
+                aws_enabled = self.settings.get('aws_vehicle_processing_enabled', False)
+                self.vehicle_capture_system = VehicleCaptureSystem(
+                    capture_dir=capture_dir,
+                    enable_aws_processing=aws_enabled
+                )
+                logger.info(f"Vehicle capture system initialized (AWS: {'enabled' if aws_enabled else 'disabled'})")
             else:
                 logger.info("Vehicle capture disabled in settings")
         except Exception as e:
