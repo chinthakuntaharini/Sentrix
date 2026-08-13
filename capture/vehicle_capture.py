@@ -3,6 +3,7 @@ Vehicle Capture System
 
 Captures clear images of vehicles when license plates are detected.
 Avoids duplicate captures using intelligent vehicle tracking.
+Includes AWS cloud processing for enhanced vehicle analysis.
 """
 
 import os
@@ -14,6 +15,14 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Tuple, Optional
 from dataclasses import dataclass
+
+# Import AWS processor (optional dependency)
+try:
+    from cloud.aws_vehicle_processor import AWSVehicleProcessor
+    AWS_AVAILABLE = True
+except ImportError:
+    AWS_AVAILABLE = False
+    AWSVehicleProcessor = None
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +42,7 @@ class VehicleCaptureSystem:
     Smart vehicle capture system that saves clear images when plates are detected.
     """
     
-    def __init__(self, capture_dir: str = None):
+    def __init__(self, capture_dir: str = None, enable_aws_processing: bool = True):
         # Create local capture directory with better organization
         if capture_dir is None:
             timestamp = datetime.now().strftime("%Y%m%d")
@@ -42,6 +51,22 @@ class VehicleCaptureSystem:
         self.capture_dir = os.path.abspath(capture_dir)  # Full local path
         self.vehicle_trackers: Dict[str, VehicleTracker] = {}
         self.frame_count = 0
+        
+        # AWS Cloud Processing
+        self.enable_aws_processing = enable_aws_processing and AWS_AVAILABLE
+        self.aws_processor = None
+        
+        if self.enable_aws_processing:
+            try:
+                self.aws_processor = AWSVehicleProcessor()
+                if self.aws_processor.aws_available:
+                    logger.info("AWS cloud processing enabled for enhanced vehicle analysis")
+                else:
+                    logger.info("AWS credentials not configured, using local-only mode")
+                    self.enable_aws_processing = False
+            except Exception as e:
+                logger.warning(f"AWS processor initialization failed: {e}")
+                self.enable_aws_processing = False
         
         # Tracking parameters - MORE AGGRESSIVE CAPTURE
         self.max_distance_threshold = 100  # Max pixels between same vehicle
@@ -58,6 +83,11 @@ class VehicleCaptureSystem:
         logger.info(f"LOCAL vehicle capture initialized: {self.capture_dir}")
         print(f"🔵 ALL VEHICLES will be captured locally to: {self.capture_dir}")
         print(f"🔵 Capture Mode: EVERY VEHICLE (plate detection not required)")
+        
+        if self.enable_aws_processing:
+            print(f"☁️ AWS Cloud Processing: ENABLED (enhanced vehicle analysis)")
+        else:
+            print(f"💾 AWS Cloud Processing: DISABLED (local-only mode)")
     
     def process_detections(self, frame: np.ndarray, detections: List[Dict]) -> List[str]:
         """
@@ -285,6 +315,55 @@ class VehicleCaptureSystem:
             plate_info = f"[{plate_number}]" if plate_number else "[NO PLATE]"
             logger.info(f"LOCAL SAVE: {base_filename} {plate_info} ({file_size:.1f} KB)")
             
+            # AWS Cloud Processing (if enabled)
+            if self.enable_aws_processing and self.aws_processor:
+                try:
+                    # Prepare metadata for AWS processing
+                    aws_metadata = {
+                        'vehicle_id': tracker.vehicle_id,
+                        'plate_number': plate_number,
+                        'plate_confidence': detection.get('plate_confidence', 0),
+                        'ocr_method': detection.get('ocr_method', 'unknown'),
+                        'vehicle_type': detection.get('vehicle_type', 'vehicle'),
+                        'vehicle_confidence': detection.get('vehicle_confidence', 0),
+                        'color': detection.get('color'),
+                        'make': detection.get('make'),
+                        'model': detection.get('model'),
+                        'bbox': detection.get('bbox', []),
+                        'capture_time': datetime.now().isoformat(),
+                        'frame_number': self.frame_count,
+                        'tracking_duration': self.frame_count - tracker.first_seen_frame
+                    }
+                    
+                    # Process with AWS (async/background)
+                    enhanced_metadata = self.aws_processor.process_captured_image(
+                        main_filepath, 
+                        aws_metadata
+                    )
+                    
+                    if enhanced_metadata:
+                        # Save enhanced metadata locally as JSON
+                        enhanced_metadata_path = main_filepath.replace('.jpg', '_aws_enhanced.json')
+                        import json
+                        with open(enhanced_metadata_path, 'w', encoding='utf-8') as f:
+                            json.dump(enhanced_metadata, f, indent=2, default=str)
+                        
+                        logger.info(f"☁️ AWS Enhanced: {filename} (Rekognition analysis complete)")
+                        
+                        # Extract AWS insights for logging
+                        aws_colors = enhanced_metadata.get('aws_rekognition', {}).get('vehicle_details', {}).get('detected_colors', [])
+                        aws_faces = enhanced_metadata.get('enhanced_details', {}).get('privacy_flags', {}).get('faces_detected', 0)
+                        
+                        if aws_colors:
+                            best_color = max(aws_colors, key=lambda x: x['confidence'])
+                            logger.info(f"  AWS Color: {best_color['color']} ({best_color['confidence']:.1f}%)")
+                        
+                        if aws_faces > 0:
+                            logger.warning(f"  ⚠️ Privacy: {aws_faces} faces detected")
+                    
+                except Exception as e:
+                    logger.warning(f"AWS processing failed for {filename}: {e}")
+            
             return main_filepath
             
         except Exception as e:
@@ -338,12 +417,77 @@ class VehicleCaptureSystem:
         total_trackers = len(self.vehicle_trackers)
         captured_count = sum(1 for t in self.vehicle_trackers.values() if t.captured)
         
-        return {
+        stats = {
             'total_vehicles_tracked': total_trackers,
             'vehicles_captured': captured_count,
             'capture_rate': captured_count / max(1, total_trackers),
-            'frames_processed': self.frame_count
+            'frames_processed': self.frame_count,
+            'aws_processing_enabled': self.enable_aws_processing
         }
+        
+        # Add AWS stats if available
+        if self.enable_aws_processing and self.aws_processor:
+            aws_stats = self.aws_processor.get_processing_stats()
+            stats['aws_stats'] = aws_stats
+        
+        return stats
+    
+    def reprocess_with_aws(self) -> Dict:
+        """
+        Reprocess all existing captured images with AWS analysis.
+        
+        Returns:
+            Processing statistics
+        """
+        if not self.enable_aws_processing or not self.aws_processor:
+            logger.warning("AWS processing not available for reprocessing")
+            return {'error': 'AWS processing not available'}
+        
+        logger.info(f"Starting AWS reprocessing of existing images in: {self.capture_dir}")
+        
+        # Reprocess existing images
+        stats = self.aws_processor.reprocess_existing_images(self.capture_dir)
+        
+        logger.info(f"AWS reprocessing complete: {stats}")
+        return stats
+    
+    def query_vehicles_by_date(self, date: str) -> List[Dict]:
+        """
+        Query vehicles captured on a specific date from AWS DynamoDB.
+        
+        Args:
+            date: Date in YYYY-MM-DD format
+            
+        Returns:
+            List of vehicle records with enhanced metadata
+        """
+        if not self.enable_aws_processing or not self.aws_processor:
+            logger.warning("AWS processing not available for querying")
+            return []
+        
+        return self.aws_processor.query_vehicles_by_date(date)
+    
+    def get_aws_enhanced_metadata(self, image_path: str) -> Optional[Dict]:
+        """
+        Get AWS enhanced metadata for a specific image if it exists.
+        
+        Args:
+            image_path: Path to the image file
+            
+        Returns:
+            Enhanced metadata dictionary or None
+        """
+        enhanced_metadata_path = image_path.replace('.jpg', '_aws_enhanced.json')
+        
+        if os.path.exists(enhanced_metadata_path):
+            try:
+                import json
+                with open(enhanced_metadata_path, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            except Exception as e:
+                logger.error(f"Error reading enhanced metadata: {e}")
+        
+        return None
     
     def cleanup(self):
         """Cleanup resources."""

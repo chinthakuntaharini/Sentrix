@@ -244,6 +244,61 @@ class SettingsDialog(QDialog):
         offline_layout.addRow("PaddleOCR:", self.paddle_enabled)
         
         f.addRow(offline_group)
+        
+        # AWS Vehicle Processing Settings
+        aws_group = QGroupBox("AWS Vehicle Processing (Enhanced Analysis)")
+        aws_layout = QFormLayout()
+        
+        # AWS Enable/Disable
+        self.aws_processing_enabled = QCheckBox("Enable AWS cloud processing for enhanced vehicle analysis")
+        self.aws_processing_enabled.setToolTip(
+            "Upload captured images to AWS S3 and analyze with Rekognition for:\n"
+            "• Enhanced color detection\n"
+            "• Vehicle make/model recognition\n"
+            "• Alternative OCR text detection\n"
+            "• Privacy/safety analysis\n\n"
+            "Requires AWS credentials configured via AWS CLI or IAM roles"
+        )
+        aws_layout.addRow(self.aws_processing_enabled)
+        
+        # AWS Region
+        self.aws_processing_region_combo = QComboBox()
+        self.aws_processing_region_combo.addItems([
+            'us-east-1', 'us-west-2', 'eu-west-1', 'ap-southeast-1', 'ap-south-1'
+        ])
+        self.aws_processing_region_combo.setToolTip("AWS region for S3 and Rekognition services")
+        aws_layout.addRow("AWS Region:", self.aws_processing_region_combo)
+        
+        # S3 Bucket
+        self.s3_bucket_edit = QLineEdit()
+        self.s3_bucket_edit.setPlaceholderText("sentrix-vehicle-captures")
+        self.s3_bucket_edit.setToolTip("S3 bucket name for storing vehicle images (will be created if doesn't exist)")
+        aws_layout.addRow("S3 Bucket Name:", self.s3_bucket_edit)
+        
+        # DynamoDB Table
+        self.dynamodb_vehicles_table_edit = QLineEdit()
+        self.dynamodb_vehicles_table_edit.setPlaceholderText("sentrix-vehicles")
+        self.dynamodb_vehicles_table_edit.setToolTip("DynamoDB table for storing vehicle metadata (will be created if doesn't exist)")
+        aws_layout.addRow("DynamoDB Table:", self.dynamodb_vehicles_table_edit)
+        
+        # AWS Status
+        self.aws_processing_status_label = QLabel("Status: Not tested")
+        self.aws_processing_status_label.setStyleSheet("color: gray;")
+        aws_layout.addRow("Connection:", self.aws_processing_status_label)
+        
+        # Test AWS Connection
+        self.test_aws_processing_button = QPushButton("Test AWS Connection")
+        self.test_aws_processing_button.clicked.connect(self.test_aws_processing_connection)
+        aws_layout.addRow(self.test_aws_processing_button)
+        
+        # Reprocess Existing Images
+        self.reprocess_aws_button = QPushButton("Reprocess Existing Images with AWS")
+        self.reprocess_aws_button.clicked.connect(self.reprocess_existing_images)
+        self.reprocess_aws_button.setToolTip("Analyze previously captured images with AWS Rekognition")
+        aws_layout.addRow(self.reprocess_aws_button)
+        
+        aws_group.setLayout(aws_layout)
+        f.addRow(aws_group)
 
         return w
 
@@ -294,6 +349,17 @@ class SettingsDialog(QDialog):
         # Load offline OCR settings
         self.huggingface_enabled.setChecked(bool(s.get('huggingface_ocr_enabled', True)))
         self.paddle_enabled.setChecked(bool(s.get('paddle_ocr_enabled', False)))
+        
+        # Load AWS Vehicle Processing settings
+        self.aws_processing_enabled.setChecked(bool(s.get('aws_vehicle_processing_enabled', False)))
+        
+        aws_region = s.get('aws_vehicle_processing_region', 'us-east-1')
+        idx = self.aws_processing_region_combo.findText(aws_region)
+        if idx >= 0:
+            self.aws_processing_region_combo.setCurrentIndex(idx)
+        
+        self.s3_bucket_edit.setText(str(s.get('aws_s3_bucket', 'sentrix-vehicle-captures')))
+        self.dynamodb_vehicles_table_edit.setText(str(s.get('aws_dynamodb_vehicles_table', 'sentrix-vehicles')))
 
     def _collect_values(self) -> AppSettings:
         """Read control values into a new AppSettings dict."""
@@ -320,6 +386,12 @@ class SettingsDialog(QDialog):
         s['ocrspace_api_key'] = self.ocrspace_api_key_edit.text().strip()
         s['huggingface_ocr_enabled'] = self.huggingface_enabled.isChecked()
         s['paddle_ocr_enabled'] = self.paddle_enabled.isChecked()
+        
+        # AWS Vehicle Processing settings
+        s['aws_vehicle_processing_enabled'] = self.aws_processing_enabled.isChecked()
+        s['aws_vehicle_processing_region'] = self.aws_processing_region_combo.currentText()
+        s['aws_s3_bucket'] = self.s3_bucket_edit.text().strip()
+        s['aws_dynamodb_vehicles_table'] = self.dynamodb_vehicles_table_edit.text().strip()
 
         return s
 
@@ -364,3 +436,173 @@ class SettingsDialog(QDialog):
         finally:
             self.sync_btn.setEnabled(True)
             self.sync_btn.setText("Sync Now")
+    
+    def test_aws_processing_connection(self):
+        """Test AWS connection for vehicle processing."""
+        try:
+            from cloud.aws_vehicle_processor import AWSVehicleProcessor
+            
+            # Get current settings
+            aws_region = self.aws_processing_region_combo.currentText()
+            s3_bucket = self.s3_bucket_edit.text().strip() or 'sentrix-vehicle-captures'
+            dynamodb_table = self.dynamodb_vehicles_table_edit.text().strip() or 'sentrix-vehicles'
+            
+            # Test connection
+            self.test_aws_processing_button.setEnabled(False)
+            self.test_aws_processing_button.setText("Testing...")
+            self.aws_processing_status_label.setText("Testing AWS connection...")
+            self.aws_processing_status_label.setStyleSheet("color: orange;")
+            
+            # Create processor with current settings
+            processor = AWSVehicleProcessor(
+                s3_bucket=s3_bucket,
+                aws_region=aws_region,
+                dynamodb_table=dynamodb_table
+            )
+            
+            if processor.aws_available:
+                stats = processor.get_processing_stats()
+                self.aws_processing_status_label.setText(
+                    f"✅ Connected (Region: {stats['aws_region']})"
+                )
+                self.aws_processing_status_label.setStyleSheet("color: green;")
+                
+                QMessageBox.information(
+                    self, "AWS Connection Test",
+                    f"✅ AWS Connection Successful!\n\n"
+                    f"Region: {stats['aws_region']}\n"
+                    f"S3 Bucket: {stats['s3_bucket']}\n"
+                    f"DynamoDB Table: {stats['dynamodb_table']}\n\n"
+                    f"Ready for enhanced vehicle analysis!"
+                )
+            else:
+                self.aws_processing_status_label.setText("❌ AWS credentials not configured")
+                self.aws_processing_status_label.setStyleSheet("color: red;")
+                
+                QMessageBox.warning(
+                    self, "AWS Connection Failed",
+                    "❌ AWS Connection Failed!\n\n"
+                    "Please configure AWS credentials:\n"
+                    "1. Install AWS CLI: aws configure\n"
+                    "2. Or set IAM role for EC2 instance\n"
+                    "3. Or set environment variables:\n"
+                    "   - AWS_ACCESS_KEY_ID\n"
+                    "   - AWS_SECRET_ACCESS_KEY\n\n"
+                    "Ensure your AWS account has permissions for:\n"
+                    "- S3 (CreateBucket, PutObject, GetObject)\n"
+                    "- Rekognition (DetectLabels, DetectText)\n"
+                    "- DynamoDB (CreateTable, PutItem, Query)"
+                )
+            
+        except ImportError:
+            self.aws_processing_status_label.setText("❌ AWS module not available")
+            self.aws_processing_status_label.setStyleSheet("color: red;")
+            QMessageBox.critical(
+                self, "Module Error",
+                "AWS Vehicle Processor module not found!\n"
+                "Please install required dependencies:\n"
+                "pip install boto3"
+            )
+        except Exception as e:
+            self.aws_processing_status_label.setText(f"❌ Error: {str(e)[:50]}...")
+            self.aws_processing_status_label.setStyleSheet("color: red;")
+            QMessageBox.critical(
+                self, "AWS Test Error",
+                f"Error testing AWS connection:\n{str(e)}"
+            )
+        finally:
+            self.test_aws_processing_button.setEnabled(True)
+            self.test_aws_processing_button.setText("Test AWS Connection")
+    
+    def reprocess_existing_images(self):
+        """Reprocess existing captured images with AWS."""
+        try:
+            from capture.vehicle_capture import VehicleCaptureSystem
+            
+            # Confirm action
+            reply = QMessageBox.question(
+                self, "Reprocess Images",
+                "This will analyze all previously captured vehicle images with AWS Rekognition.\n\n"
+                "This may take some time and will use AWS API calls.\n"
+                "Do you want to continue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            )
+            
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            
+            # Disable button during processing
+            self.reprocess_aws_button.setEnabled(False)
+            self.reprocess_aws_button.setText("Processing...")
+            
+            # Find capture directories
+            import os
+            capture_dirs = []
+            
+            # Look for standard capture directories
+            if os.path.exists("captured_vehicles"):
+                capture_dirs.append("captured_vehicles")
+            
+            # Look for timestamped directories
+            for item in os.listdir("."):
+                if os.path.isdir(item) and item.startswith("captured_vehicles_"):
+                    capture_dirs.append(item)
+            
+            if not capture_dirs:
+                QMessageBox.warning(
+                    self, "No Images Found",
+                    "No captured vehicle directories found.\n"
+                    "Capture some vehicles first before reprocessing."
+                )
+                return
+            
+            # Create capture system with AWS enabled
+            capture_system = VehicleCaptureSystem(enable_aws_processing=True)
+            
+            if not capture_system.enable_aws_processing:
+                QMessageBox.warning(
+                    self, "AWS Not Available",
+                    "AWS processing is not available.\n"
+                    "Please configure AWS credentials and test the connection first."
+                )
+                return
+            
+            # Process each directory
+            total_stats = {'processed': 0, 'failed': 0, 'skipped': 0}
+            
+            for capture_dir in capture_dirs:
+                logger.info(f"Reprocessing images in: {capture_dir}")
+                stats = capture_system.reprocess_with_aws()
+                
+                if 'error' not in stats:
+                    total_stats['processed'] += stats.get('processed', 0)
+                    total_stats['failed'] += stats.get('failed', 0)
+                    total_stats['skipped'] += stats.get('skipped', 0)
+            
+            # Show results
+            QMessageBox.information(
+                self, "Reprocessing Complete",
+                f"AWS Reprocessing Complete!\n\n"
+                f"✅ Processed: {total_stats['processed']}\n"
+                f"❌ Failed: {total_stats['failed']}\n"
+                f"⏭️ Skipped: {total_stats['skipped']}\n\n"
+                f"Enhanced metadata saved as *_aws_enhanced.json files\n"
+                f"Check the capture directories for results."
+            )
+            
+        except ImportError:
+            QMessageBox.critical(
+                self, "Module Error",
+                "Vehicle capture system not available!\n"
+                "Required modules missing."
+            )
+        except Exception as e:
+            logger.error(f"Reprocessing error: {e}")
+            QMessageBox.critical(
+                self, "Reprocessing Error",
+                f"Error during reprocessing:\n{str(e)}"
+            )
+        finally:
+            self.reprocess_aws_button.setEnabled(True)
+            self.reprocess_aws_button.setText("Reprocess Existing Images with AWS")

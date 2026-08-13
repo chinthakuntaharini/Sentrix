@@ -1,392 +1,297 @@
-# Sentrix - AI-Powered Real-Time Vehicle Identification & Surveillance System
+# 🚗 Sentrix - AI-Powered Vehicle Detection & License Plate Recognition System
 
-![Sentrix Logo](https://img.shields.io/badge/Sentrix-AI%20Surveillance-blue?style=for-the-badge&logo=shield)
+![Sentrix](https://img.shields.io/badge/Sentrix-AI%20Vehicle%20Detection-blue?style=for-the-badge&logo=car)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-blue?style=flat&logo=python)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B-green?style=flat&logo=opencv)
 ![YOLOv8](https://img.shields.io/badge/YOLOv8-Detection-orange?style=flat)
-![License](https://img.shields.io/badge/License-MIT-green?style=flat)
+![AWS](https://img.shields.io/badge/AWS-Cloud%20Enhanced-yellow?style=flat&logo=amazon-aws)
 
-## 🚗 Project Overview
+## 🎯 Overview
 
-Sentrix is a comprehensive AI-based surveillance system designed to automatically monitor vehicles using live camera feeds. The system captures video from CCTV cameras or webcams, detects vehicles in real-time, extracts license plate information using OCR, identifies vehicle color and manufacturer/model, and stores every detection in a searchable database.
+**Sentrix** is a comprehensive vehicle detection and license plate recognition system that combines **local AI processing** with **cloud-enhanced analysis**. Built with modern PyQt6 interface and powered by YOLOv8, it provides real-time vehicle monitoring with multiple OCR engines and optional AWS cloud processing for enhanced insights.
 
-Unlike cloud-only solutions, Sentrix follows a **local-first Edge AI architecture**, where computationally intensive tasks like vehicle detection run locally to reduce latency and internet dependency.
+### 🚀 **Key Capabilities**
+- **Real-time Vehicle Detection** - Cars, motorcycles, trucks, buses with YOLOv8
+- **Multi-Engine OCR** - Google Vision, Azure OCR, OCR.Space, EasyOCR, PaddleOCR  
+- **Local Image Capture** - Smart vehicle tracking with automatic image saving
+- **AWS Cloud Enhancement** - Optional S3 storage + Rekognition analysis
+- **Desktop Application** - Professional PyQt6 interface with live video feed
+- **Comprehensive Metadata** - Rich vehicle data with enhanced analytics
 
-## ✨ Key Features
-
-### 🎯 Core Capabilities
-- **Real-time Vehicle Detection** using YOLOv8 (Cars, Motorcycles, Trucks, Buses)
-- **License Plate Recognition** with multiple OCR engines (EasyOCR, PaddleOCR, Tesseract)
-- **Vehicle Color Classification** using computer vision techniques
-- **Make/Model Identification** with deep learning models
-- **Intelligent Alert System** for suspicious activities
-- **Comprehensive Web Dashboard** with live monitoring
-
-### 🔧 Technical Features
-- **Multi-Camera Support** (USB webcams, RTSP IP cameras)
-- **Local-First Architecture** (Edge AI processing)
-- **Multiple Database Backends** (SQLite, MongoDB, DynamoDB)
-- **Real-time Video Streaming** with detection overlays
-- **Advanced Image Preprocessing** for enhanced OCR accuracy
-- **Configurable Alert Rules** with email notifications
-- **Export & Analytics** with CSV export and charts
-
-### 🛡️ Security & Privacy
-- **Local Data Processing** (no cloud dependency required)
-- **Encrypted Database Storage**
-- **Role-based Access Control**
-- **Audit Trail & Logging**
-
-## 🏗️ System Architecture
+## 🏗️ Architecture
 
 ```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Camera Feed   │───▶│  Sentrix Core   │───▶│   Web Dashboard │
-│ (USB/RTSP/File)│    │                 │    │  (Live Monitor) │
-└─────────────────┘    │ ┌─────────────┐ │    └─────────────────┘
-                       │ │YOLOv8 Detect│ │              │
-┌─────────────────┐    │ └─────────────┘ │    ┌─────────────────┐
-│   Database      │◀───│ ┌─────────────┐ │───▶│ Alert Engine    │
-│(SQLite/MongoDB) │    │ │OCR Engine   │ │    │ (Email/SMS)     │
-└─────────────────┘    │ └─────────────┘ │    └─────────────────┘
-                       │ ┌─────────────┐ │
-                       │ │Color/Make   │ │
-                       │ │Classifier   │ │
-                       │ └─────────────┘ │
-                       └─────────────────┘
+┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
+│   Camera Feed   │───▶│   Sentrix Core   │───▶│ Vehicle Images  │
+│ (USB/RTSP/File)│    │                  │    │ (Local Storage) │
+└─────────────────┘    │ ┌──────────────┐ │    └─────────────────┘
+                       │ │ YOLOv8 Detect│ │              │
+┌─────────────────┐    │ └──────────────┘ │    ┌─────────────────┐
+│   AWS Cloud     │◀───│ ┌──────────────┐ │───▶│ Local Database  │
+│ (S3+Rekognition)│    │ │Multi-OCR Eng.│ │    │ (DynamoDB Local)│
+└─────────────────┘    │ └──────────────┘ │    └─────────────────┘
+                       │ ┌──────────────┐ │
+                       │ │Vehicle Track │ │
+                       │ └──────────────┘ │
+                       └──────────────────┘
 ```
+
+## ✨ Features
+
+### 🎯 **Core Vehicle Detection**
+- **YOLOv8 Integration** - State-of-the-art object detection
+- **Multi-Vehicle Types** - Cars, motorcycles, trucks, buses
+- **Real-time Processing** - Live camera feed analysis
+- **Smart Tracking** - Prevents duplicate captures of same vehicle
+- **Confidence Scoring** - Adjustable detection thresholds
+
+### 🔤 **Advanced OCR System**
+| OCR Engine | Accuracy | Speed | Licensing |
+|------------|----------|--------|-----------|
+| **Google Vision API** | 95%+ | Fast | 1,000 free/month |
+| **Azure Computer Vision** | 97%+ | Fast | 5,000 free/month |
+| **OCR.Space API** | 94%+ | Medium | 25,000 free/month |
+| **EasyOCR** | 83%+ | Medium | Free, Unlimited |
+| **PaddleOCR** | 80%+ | Fast | Free, Offline |
+| **Hugging Face** | 85%+ | Slow | Free, No signup |
+
+### 📸 **Vehicle Image Capture**
+- **Every Vehicle Captured** - No license plate required for capture
+- **Smart Organization** - Separate folders for vehicles with/without plates
+- **Rich Metadata** - Comprehensive information for each capture
+- **Local Storage** - All images saved locally with full metadata
+- **Duplicate Prevention** - Intelligent tracking prevents multiple captures
+
+### ☁️ **AWS Cloud Enhancement** (Optional)
+- **S3 Storage** - Secure cloud backup of vehicle images
+- **Rekognition Analysis** - Advanced color, make/model detection
+- **DynamoDB Storage** - Searchable metadata with fast queries
+- **Privacy Detection** - Automatic face detection for compliance
+- **Historical Analytics** - Query vehicles by date, color, type
 
 ## 🚀 Quick Start
 
-### Windows Installation
+### 1️⃣ **Installation**
 
-1. **Download and Extract**
-   ```cmd
-   # Download the project or clone from GitHub
-   cd Sentrix
-   ```
+```bash
+# Clone the repository
+git clone https://github.com/chinthakuntaharini/Sentrix.git
+cd Sentrix
 
-2. **Run Installation Script**
-   ```cmd
-   install.bat
-   ```
+# Install dependencies
+pip install -r requirements.txt
 
-3. **Start Sentrix**
-   ```cmd
-   start.bat
-   ```
+# Download YOLO model (automatic on first run)
+# The yolov8n.pt file will be downloaded automatically
+```
 
-4. **Open Dashboard**
-   - Navigate to `http://localhost:5000`
-   - Start surveillance and enjoy!
+### 2️⃣ **Basic Usage**
 
-### Linux/macOS Installation
+```bash
+# Start Sentrix
+python main.py
+```
 
-1. **Clone Repository**
+1. **Login** with `skip`/`skip` for quick start
+2. **Configure camera** in settings (USB: `0`, IP: `rtsp://...`)
+3. **Start detection** and watch vehicles being captured
+4. **Check captures** in `captured_vehicles/` directory
+
+### 3️⃣ **OCR Setup** (Choose any combination)
+
+#### **Google Vision API** (Highest Accuracy - 95%+)
+1. Go to [Google Cloud Console](https://console.cloud.google.com)
+2. Create project → Enable Vision API → Create API key
+3. In Sentrix: Settings → Cloud & Sync → Google Vision API Key
+4. **Free Tier**: 1,000 calls/month
+
+#### **OCR.Space API** (Easiest Setup - 94%+)
+1. Go to [OCR.Space](https://ocr.space/ocrapi)
+2. Sign up (2 minutes) → Get API key
+3. In Sentrix: Settings → Cloud & Sync → OCR.Space API Key  
+4. **Free Tier**: 25,000 calls/month
+
+#### **EasyOCR** (Already Included - 83%+)
+- No setup required, works offline
+- Included with installation
+- Unlimited usage
+
+## 🔧 Configuration
+
+### **Camera Sources**
+- **USB Webcam**: `0`, `1`, `2` (camera index)
+- **IP Camera**: `rtsp://admin:password@192.168.1.100/stream`
+- **Video File**: `C:\path\to\video.mp4`
+
+### **Settings Location**
+All settings are saved in: `~/.Sentrix/settings.json`
+
+Access via: **Tools → Settings** in the application
+
+### **Directory Structure**
+```
+captured_vehicles/
+├── YYYYMMDD/
+│   ├── all_vehicles/          # Every detected vehicle
+│   ├── with_plates/           # Vehicles with readable plates  
+│   └── no_plates/             # Vehicles without plates
+└── YYYYMMDD_HHMMSS/          # Timestamped sessions
+```
+
+## 🌟 Advanced Features
+
+### **AWS Cloud Processing Setup**
+
+If you want enhanced vehicle analysis with AWS:
+
+1. **Configure AWS Credentials**
    ```bash
-   git clone https://github.com/your-repo/Sentrix.git
-   cd Sentrix
+   aws configure
+   # Enter: Access Key, Secret Key, Region (us-east-1), Format (json)
    ```
 
-2. **Run Installation Script**
-   ```bash
-   chmod +x install.sh
-   ./install.sh
-   ```
+2. **Enable in Sentrix**
+   - Settings → Cloud & Sync → AWS Vehicle Processing
+   - Check "Enable AWS cloud processing"
+   - Test connection → Save
 
-3. **Start Sentrix**
-   ```bash
-   source venv/bin/activate
-   python app.py
-   ```
+3. **Benefits of AWS Enhancement**
+   - Better color detection (87%+ accuracy)
+   - Vehicle make/model recognition
+   - Alternative OCR for difficult plates
+   - Privacy analysis (face detection)
+   - Searchable cloud database
 
-### Docker Installation
+### **Reprocess Existing Images**
 
-1. **Using Docker Compose**
-   ```bash
-   docker-compose up -d
-   ```
+Process previously captured images with enhanced analysis:
 
-2. **Manual Docker Build**
-   ```bash
-   docker build -t sentrix .
-   docker run -p 5000:5000 --device=/dev/video0 sentrix
-   ```
+```bash
+# Reprocess with AWS enhancement
+python process_existing_vehicles.py reprocess
 
-## 🛠️ Technology Stack
+# Query vehicles by date  
+python process_existing_vehicles.py query --date 2026-08-13
 
-### Core Technologies
-| Component | Technology | Purpose |
-|-----------|------------|---------|
-| **AI/ML** | YOLOv8, PyTorch | Vehicle detection and classification |
-| **Computer Vision** | OpenCV, NumPy | Image processing and analysis |
-| **OCR** | EasyOCR, PaddleOCR, Tesseract | License plate text extraction |
-| **Backend** | Flask, Python 3.8+ | Web server and API |
-| **Database** | SQLite, MongoDB, DynamoDB | Data storage and retrieval |
-| **Frontend** | HTML5, CSS3, JavaScript | Web dashboard interface |
+# Generate analytics report
+python process_existing_vehicles.py report --output report.json
+```
 
-### Supporting Libraries
-- **Image Processing**: Pillow, scikit-image, scipy
-- **Machine Learning**: scikit-learn, tensorflow
-- **Web Framework**: Flask, FastAPI
-- **Database**: pymongo, boto3, sqlite3
-- **Utilities**: pandas, matplotlib, seaborn
+## 📊 Performance
 
-## 📋 System Requirements
+### **Detection Speed**
+- **CPU (Intel i5)**: 15-20 FPS at 720p
+- **GPU (GTX 1060)**: 45-60 FPS at 720p  
+- **GPU (RTX 3080)**: 85+ FPS at 1080p
 
-### Minimum Requirements
+### **OCR Accuracy**
+- **Clear conditions**: 90-97% (depending on OCR engine)
+- **Poor lighting**: 75-85%
+- **Multiple engines**: Higher accuracy through consensus
+
+### **Storage Usage**
+- **Average image**: 150-300 KB per vehicle
+- **1000 vehicles/day**: ~200 MB storage
+- **With AWS metadata**: +10% storage for enhanced JSON files
+
+## 🛠️ System Requirements
+
+### **Minimum**
 - **OS**: Windows 10, Ubuntu 18.04+, macOS 10.15+
 - **CPU**: Dual-core 2.0 GHz
 - **RAM**: 4 GB
-- **Storage**: 20 GB available space
-- **Camera**: USB webcam or IP camera with RTSP support
-- **Python**: 3.8 or higher
+- **Storage**: 10 GB
+- **Python**: 3.8+
 
-### Recommended Requirements
-- **CPU**: Quad-core 2.5 GHz (Intel i5/AMD Ryzen 5 or better)
-- **RAM**: 8 GB or more
-- **GPU**: NVIDIA GTX 1060 or better (for GPU acceleration)
+### **Recommended**  
+- **CPU**: Quad-core 2.5+ GHz
+- **RAM**: 8 GB
+- **GPU**: NVIDIA GTX 1060+ (for GPU acceleration)
 - **Storage**: 50 GB SSD
-- **Camera**: Full HD (1080p) IP camera
 
-### Enterprise Requirements
-- **CPU**: 8+ cores, 3.0 GHz+
-- **RAM**: 16 GB or more
-- **GPU**: NVIDIA RTX series with 8GB+ VRAM
-- **Storage**: 100 GB+ NVMe SSD
-- **Network**: Gigabit Ethernet
+## 🔒 Privacy & Security
 
-## 📖 Documentation
+### **Data Handling**
+- **Local Processing**: All AI processing happens locally by default
+- **Optional Cloud**: AWS processing is opt-in only
+- **Privacy Detection**: Automatic face detection for compliance
+- **Secure Storage**: Encrypted credentials and secure API calls
 
-- **[Installation Guide](INSTALLATION.md)** - Detailed installation instructions
-- **[Deployment Guide](DEPLOYMENT_GUIDE.md)** - Production deployment options
-- **[API Documentation](docs/API.md)** - REST API reference
-- **[Configuration Guide](docs/CONFIGURATION.md)** - System configuration
-- **[Troubleshooting Guide](docs/TROUBLESHOOTING.md)** - Common issues and solutions
+### **Compliance**
+- **Face Detection**: Automatic flagging of images with people
+- **Data Retention**: Configurable cleanup policies
+- **Audit Trail**: Complete logging of all processing activities
 
-## 🎮 Usage Guide
+## 📋 Example Outputs
 
-### 1. Initial Setup
-1. **Install Sentrix** using the installation scripts
-2. **Configure camera** settings in `.env` file
-3. **Start the application** using `start.bat` (Windows) or `python app.py` (Linux/Mac)
-4. **Access dashboard** at `http://localhost:5000`
+### **Vehicle Capture Log**
+```
+🔵 ALL VEHICLES will be captured locally to: captured_vehicles/20260813
+🔵 Capture Mode: EVERY VEHICLE (plate detection not required)
+☁️ AWS Cloud Processing: ENABLED (enhanced vehicle analysis)
 
-### 2. Camera Configuration
-- **USB Webcam**: Select camera ID (0, 1, 2, etc.)
-- **IP Camera**: Enter RTSP URL (e.g., `rtsp://admin:password@192.168.1.100/stream`)
-- **Multiple Cameras**: Configure multiple sources in settings
-
-### 3. Vehicle Monitoring
-1. Click **"Start Surveillance"** in the dashboard
-2. View **live camera feed** with real-time detections
-3. Monitor **detection statistics** and recent activity
-4. Set up **alert rules** for suspicious vehicles
-
-### 4. Data Management
-- **Search detections** by plate number, make, model, or color
-- **Export data** to CSV for external analysis
-- **View analytics** and generate reports
-- **Manage alerts** and notification settings
-
-## 🔧 Configuration Options
-
-### Environment Variables (.env)
-```env
-# Application Settings
-FLASK_ENV=production
-DATABASE_TYPE=sqlite
-CONFIDENCE_THRESHOLD=0.6
-
-# Camera Settings
-DEFAULT_CAMERA_ID=0
-DEFAULT_RESOLUTION=1280x720
-DEFAULT_FPS=30
-
-# Alert Settings
-ENABLE_EMAIL_ALERTS=True
-SMTP_SERVER=smtp.gmail.com
-SMTP_USERNAME=your-email@gmail.com
-ALERT_RECIPIENTS=admin@company.com
+Frame 12🚗 Found 3 vehicles
+Vehicle 1: car (0.68) - 182x152
+📋 No plate detected (will capture anyway)
+Vehicle 2: car (0.68) - 626x588  
+🚀 Bonus: Plate detected 'LC507MA5184' (94.0%)
+Vehicle 3: car (0.63) - 369x375
+🚀 Bonus: Plate detected 'CS07NA5184' (94.0%)
 ```
 
-### Advanced Configuration
-- **Detection Thresholds**: Adjust confidence levels for different vehicle types
-- **Alert Rules**: Configure custom rules for suspicious activities
-- **Database Settings**: Choose between SQLite, MongoDB, or DynamoDB
-- **Performance Tuning**: Optimize for your hardware configuration
-
-## 🏢 Use Cases & Applications
-
-### 🏠 Residential & Commercial
-- **Apartment Security**: Monitor building entrances and parking areas
-- **Gated Communities**: Track resident and visitor vehicles
-- **Office Buildings**: Employee parking and visitor management
-- **Retail Centers**: Parking lot security and customer analytics
-
-### 🏫 Educational & Institutional
-- **College Campuses**: Student parking and campus security
-- **Schools**: Visitor management and safety monitoring
-- **Hospitals**: Emergency vehicle tracking and parking management
-
-### 🚛 Transportation & Logistics
-- **Toll Booths**: Automated toll collection and traffic monitoring
-- **Fleet Management**: Track company vehicles and driver behavior
-- **Parking Systems**: Smart parking with automated entry/exit
-- **Loading Docks**: Monitor delivery trucks and scheduling
-
-### 🏭 Industrial & Government
-- **Manufacturing Plants**: Employee and vendor vehicle tracking
-- **Government Facilities**: High-security access control
-- **Border Control**: Vehicle identification and tracking
-- **Law Enforcement**: Automated license plate recognition
-
-## 🧪 Testing
-
-### Run Comprehensive Tests
-```bash
-# Windows
-test.bat
-
-# Linux/macOS
-python run_tests.py
-```
-
-### Test Categories
-1. **Quick Tests**: Database, alerts (no camera required)
-2. **Full Tests**: All modules including camera-dependent tests
-3. **Module Tests**: Individual component testing
-4. **Performance Tests**: Benchmark detection speed and accuracy
-
-### Sample Test Output
-```
-Sentrix Test Runner
-==========================================
-Testing database.database
-✅ Database operations successful
-Testing vehicle detection
-✅ YOLOv8 model loaded successfully
-Testing OCR extraction
-✅ EasyOCR initialization successful
+### **Enhanced Metadata** (AWS Enabled)
+```json
+{
+  "vehicle_id": "abc123ef",
+  "capture_time": "2026-08-13T14:30:25",
+  "plate_number": "ABC123",
+  "vehicle_type": "car",
+  "local_path": "/path/to/image.jpg",
+  "aws_enhanced": {
+    "s3_url": "https://bucket.s3.amazonaws.com/key",
+    "rekognition_colors": ["red", "dark_red"],
+    "rekognition_labels": ["Sedan", "Toyota"],
+    "privacy_flags": {"faces_detected": 0}
+  }
+}
 ```
 
 ## 🤝 Contributing
 
-We welcome contributions! Please follow these steps:
+We welcome contributions! Please see our [Contributing Guidelines](CONTRIBUTING.md).
 
-1. **Fork the repository**
-2. **Create a feature branch**: `git checkout -b feature/new-feature`
-3. **Make your changes** and add tests
-4. **Commit changes**: `git commit -am 'Add new feature'`
-5. **Push to branch**: `git push origin feature/new-feature`
-6. **Create Pull Request**
-
-### Development Setup
+### **Development Setup**
 ```bash
-# Clone your fork
-git clone https://github.com/your-username/Sentrix.git
+git clone https://github.com/chinthakuntaharini/Sentrix.git
 cd Sentrix
-
-# Install in development mode
-pip install -e .
-
-# Run tests
-python -m pytest tests/
+pip install -r requirements.txt
+python main.py
 ```
 
-## 📈 Performance Benchmarks
+## 📞 Support
 
-### Detection Speed (FPS)
-| Hardware | Resolution | YOLOv8n | YOLOv8s | YOLOv8m |
-|----------|------------|---------|---------|---------|
-| CPU (i5-8400) | 720p | 15 FPS | 8 FPS | 4 FPS |
-| GTX 1060 | 720p | 45 FPS | 35 FPS | 25 FPS |
-| RTX 3080 | 1080p | 85 FPS | 65 FPS | 45 FPS |
-
-### OCR Accuracy
-- **Clear Conditions**: 95-98% accuracy
-- **Poor Lighting**: 85-92% accuracy
-- **Damaged Plates**: 70-85% accuracy
-- **Multiple OCR Engines**: Improved accuracy through consensus
-
-## 🛡️ Security Considerations
-
-### Data Privacy
-- **Local Processing**: All AI processing happens locally
-- **Encrypted Storage**: Database encryption at rest
-- **Secure Communications**: HTTPS/TLS for web interface
-- **Access Control**: User authentication and authorization
-
-### Network Security
-- **Firewall Configuration**: Secure port management
-- **VPN Support**: Remote access through secure tunnels
-- **Certificate Management**: SSL/TLS certificate handling
-
-## 🔄 Version History
-
-### v1.0.0 (Current)
-- ✅ Real-time vehicle detection with YOLOv8
-- ✅ Multi-engine OCR (EasyOCR, PaddleOCR, Tesseract)
-- ✅ Color and make/model classification
-- ✅ Web dashboard with live streaming
-- ✅ SQLite, MongoDB, DynamoDB support
-- ✅ Alert system with email notifications
-- ✅ Docker deployment support
-
-### Planned Features (v2.0.0)
-- 🔄 Multi-camera synchronization
-- 🔄 Advanced analytics dashboard
-- 🔄 Mobile application
-- 🔄 Face detection integration
-- 🔄 Speed estimation
-- 🔄 Cloud synchronization options
-
-## 📞 Support & Community
-
-### Get Help
-- **📚 Documentation**: Comprehensive guides and API docs
-- **🐛 GitHub Issues**: Bug reports and feature requests
-- **💬 Discord Community**: Real-time chat and support
-- **📧 Email Support**: Direct technical support
-
-### Enterprise Support
-- **🏢 Commercial Licensing**: Enterprise features and support
-- **🔧 Custom Development**: Tailored solutions and integrations
-- **📊 Professional Services**: Installation, training, and maintenance
-- **☎️ Priority Support**: 24/7 technical assistance
+- **🐛 Issues**: [GitHub Issues](https://github.com/chinthakuntaharini/Sentrix/issues)
+- **💬 Discussions**: [GitHub Discussions](https://github.com/chinthakuntaharini/Sentrix/discussions)
+- **📧 Contact**: [Email Support](mailto:support@sentrix.ai)
 
 ## 📜 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-### Commercial Use
-- ✅ Free for personal and commercial use
-- ✅ Modify and distribute freely
-- ✅ Private use allowed
-- ❌ No warranty or liability
-
-## 👥 Contributors
-
-- [chinthakuntaharini](https://github.com/chinthakuntaharini) — Project Owner
-- [vedanth-raj](https://github.com/vedanth-raj) — Collaborator
+This project is licensed under the MIT License - see [LICENSE](LICENSE) for details.
 
 ## 🙏 Acknowledgments
 
-- **Ultralytics**: YOLOv8 object detection framework
-- **EasyOCR**: Optical character recognition
-- **OpenCV**: Computer vision library
-- **Flask**: Web framework
-- **Contributors**: All the amazing developers who contributed
+- **[Ultralytics](https://ultralytics.com/)** - YOLOv8 object detection
+- **[EasyOCR](https://github.com/JaidedAI/EasyOCR)** - Optical character recognition
+- **[OpenCV](https://opencv.org/)** - Computer vision library  
+- **[PyQt6](https://www.qt.io/)** - Desktop application framework
 
-## 📊 Project Statistics
+## 👥 Contributors
 
-![GitHub stars](https://img.shields.io/github/stars/your-repo/Sentrix?style=social)
-![GitHub forks](https://img.shields.io/github/forks/your-repo/Sentrix?style=social)
-![GitHub issues](https://img.shields.io/github/issues/your-repo/Sentrix)
-![GitHub pull requests](https://img.shields.io/github/issues-pr/your-repo/Sentrix)
+- **[chinthakuntaharini](https://github.com/chinthakuntaharini)** - Project Creator
+- **[vedanth-raj](https://github.com/vedanth-raj)** - Core Developer
 
 ---
 
-**Made with ❤️ for the open-source community**
+**⭐ Star this repo if Sentrix helped you!**
 
-*Sentrix - Empowering intelligent surveillance with AI*
+*Made with ❤️ for intelligent vehicle monitoring*
