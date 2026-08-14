@@ -33,10 +33,11 @@ class VideoPane(QWidget):
         self.fps_counter = 0
         self.overlay_mode = "boxes"
 
-        # Performance optimization - cache scaled sizes
+        # Performance optimization - cache scaled sizes and improve efficiency
         self._last_widget_size = None
         self._scaled_pixmap_cache = None
         self._frame_cache_valid = False
+        self._frame_update_counter = 0
 
         # Real FPS tracking with efficient sliding window
         self._fps_timestamps: list = []
@@ -231,12 +232,85 @@ class VideoPane(QWidget):
         """Show a placeholder message when no video is active."""
         try:
             self.video_label.clear()
-            self.video_label.setText(f"📹\n\n{message}")
+            if "initializing" in message.lower() or "loading" in message.lower():
+                # Show loading animation for initialization
+                self.video_label.setText(f"🔄\n\n{message}\n\nPlease wait...")
+                self.video_label.setStyleSheet("""
+                    QLabel {
+                        border: 2px solid #4CAF50;
+                        border-radius: 8px;
+                        background-color: #f8fff8;
+                        color: #2e7d32;
+                        font-size: 14px;
+                        font-weight: bold;
+                    }
+                """)
+            elif "error" in message.lower():
+                # Show error state
+                self.video_label.setText(f"❌\n\n{message}")
+                self.video_label.setStyleSheet("""
+                    QLabel {
+                        border: 2px solid #f44336;
+                        border-radius: 8px;
+                        background-color: #fff8f8;
+                        color: #d32f2f;
+                        font-size: 14px;
+                        font-weight: bold;
+                    }
+                """)
+            else:
+                # Default placeholder
+                self.video_label.setText(f"📹\n\n{message}")
+                self.video_label.setStyleSheet("""
+                    QLabel {
+                        border: 1px solid #cccccc;
+                        border-radius: 4px;
+                        background-color: #f8f8f8;
+                        color: #666666;
+                        font-size: 14px;
+                    }
+                """)
             self.fps_label.setText("FPS: --")
             self._frame_cache_valid = False
             
         except Exception as e:
             logger.error(f"Error showing placeholder: {e}")
+
+    def show_initialization_progress(self, step: str, progress: int, total: int):
+        """Show initialization progress to user."""
+        try:
+            progress_bar = "█" * int((progress / total) * 20) + "░" * (20 - int((progress / total) * 20))
+            self.show_placeholder(f"System Initializing...\n\n{step}\n\n[{progress_bar}] {progress}/{total}")
+        except Exception as e:
+            logger.error(f"Error showing initialization progress: {e}")
+
+    def show_system_status(self, status: str, status_type: str = "info"):
+        """Show system status messages."""
+        try:
+            icons = {
+                "info": "ℹ️",
+                "success": "✅", 
+                "warning": "⚠️",
+                "error": "❌",
+                "loading": "🔄"
+            }
+            
+            colors = {
+                "info": "#2196F3",
+                "success": "#4CAF50",
+                "warning": "#FF9800", 
+                "error": "#F44336",
+                "loading": "#9C27B0"
+            }
+            
+            icon = icons.get(status_type, "ℹ️")
+            color = colors.get(status_type, "#666666")
+            
+            self.status_label.setText(f"{icon} {status}")
+            self.status_label.setStyleSheet(f"color: {color}; font-weight: bold; padding: 2px;")
+            
+        except Exception as e:
+            logger.error(f"Error showing system status: {e}")
     
     def set_overlay_mode(self, mode: str):
         """Set the detection overlay display mode."""

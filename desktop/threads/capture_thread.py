@@ -65,10 +65,11 @@ class CaptureThread(QThread):
         self._is_running = False
         self._cap        = None
 
-        # Performance: Frame timing and skipping
+        # Performance: Enhanced frame timing and adaptive processing
         self._last_frame_time = 0
         self._frames_skipped = 0
         self._total_frames_read = 0
+        self._adaptive_delay = self.frame_delay
 
         # Stats
         self._frame_count          = 0
