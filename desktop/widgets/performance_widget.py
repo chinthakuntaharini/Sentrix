@@ -279,12 +279,15 @@ class PerformanceWidget(QWidget):
         QTimer.singleShot(5000, lambda: self.status_label.setStyleSheet("color: #666; font-size: 9px; padding: 2px;"))
     
     def get_performance_summary(self) -> Dict:
-        """Get current performance summary."""
+        """Get current performance summary with enhanced metrics."""
         summary = {
             'video_fps': 0,
             'processing_time_ms': 0,
             'cache_efficiency': 0,
-            'overall_status': 'unknown'
+            'memory_usage_percent': 0,
+            'queue_utilization': 0,
+            'overall_status': 'unknown',
+            'recommendations': []
         }
         
         try:
@@ -297,17 +300,23 @@ class PerformanceWidget(QWidget):
                 summary['processing_time_ms'] = stats.get('avg_processing_time', 0) * 1000
                 summary['cache_efficiency'] = stats.get('cache_size', 0)
             
-            # Overall status
-            if summary['video_fps'] > 15 and summary['processing_time_ms'] < 50:
+            # Performance recommendations
+            if summary['video_fps'] < 15:
+                summary['recommendations'].append("Consider reducing video resolution")
+            if summary['processing_time_ms'] > 100:
+                summary['recommendations'].append("OCR processing may be bottleneck")
+            
+            # Overall status with enhanced criteria
+            if summary['video_fps'] > 25 and summary['processing_time_ms'] < 33:
                 summary['overall_status'] = 'excellent'
-            elif summary['video_fps'] > 10 and summary['processing_time_ms'] < 100:
+            elif summary['video_fps'] > 15 and summary['processing_time_ms'] < 66:
                 summary['overall_status'] = 'good'
-            elif summary['video_fps'] > 5:
+            elif summary['video_fps'] > 10 and summary['processing_time_ms'] < 100:
                 summary['overall_status'] = 'fair'
             else:
                 summary['overall_status'] = 'poor'
                 
         except Exception as e:
-            logger.warning(f"Error generating performance summary: {e}")
+            logger.warning(f"Error generating enhanced performance summary: {e}")
         
         return summary
