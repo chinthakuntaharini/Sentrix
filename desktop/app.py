@@ -172,14 +172,15 @@ class SentrixApp(QObject):
 
     def _show_main_window(self):
         """Create main window, wire SyncChecker, show."""
+        # Enhanced initialization process with comprehensive error handling
         try:
             from desktop.main_window import MainWindow
             from desktop.sync_checker import SyncChecker
 
-            # Pre-warm the AI pipeline before creating MainWindow
+            # Pre-warm the AI pipeline before creating MainWindow with enhanced error handling
             # This loads torch/ultralytics/easyocr in the main thread
             # where the DLL context is stable (avoids WinError 1114)
-            self._preload_pipeline()
+            initialization_success = self._preload_pipeline_with_fallback()
 
             self.main_window = MainWindow(
                 auth_tokens=self.auth_tokens,
@@ -468,6 +469,15 @@ class SentrixApp(QObject):
             logger.info("⚠️ System ready with limited functionality")
         else:
             logger.warning("❌ System running in minimal mode")
+
+    def _preload_pipeline_with_fallback(self):
+        """Enhanced pipeline loading with comprehensive fallback handling."""
+        try:
+            self._preload_pipeline()
+            return True
+        except Exception as e:
+            logger.error(f"Enhanced pipeline initialization failed: {e}")
+            return False
 
     # ------------------------------------------------------------------
     # Session expiry
