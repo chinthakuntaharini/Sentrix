@@ -43,7 +43,7 @@ class WatchlistDialog(QDialog):
 
         layout = QVBoxLayout(self)
 
-        # ── Entries table ─────────────────────────────────────────────
+        #    Entries table                                              
         table_group = QGroupBox("Watched Vehicles")
         table_layout = QVBoxLayout(table_group)
 
@@ -64,21 +64,21 @@ class WatchlistDialog(QDialog):
         table_layout.addWidget(self.table)
         layout.addWidget(table_group)
 
-        # ── Add entry form ────────────────────────────────────────────
+        #    Add entry form                                             
         form_group = QGroupBox("Add New Entry")
         form_layout = QFormLayout(form_group)
 
         self.plate_input = QLineEdit()
-        self.plate_input.setPlaceholderText("Required — 2 to 12 alphanumeric characters")
+        self.plate_input.setPlaceholderText("Required -- 2 to 12 alphanumeric characters")
         self.plate_input.setMaxLength(12)
         form_layout.addRow("Plate Number *:", self.plate_input)
 
         self.color_input = QLineEdit()
-        self.color_input.setPlaceholderText("Optional — leave empty to match any colour")
+        self.color_input.setPlaceholderText("Optional -- leave empty to match any colour")
         form_layout.addRow("Colour:", self.color_input)
 
         self.label_input = QLineEdit()
-        self.label_input.setPlaceholderText("Required — e.g. Dad's car (max 50 characters)")
+        self.label_input.setPlaceholderText("Required -- e.g. Dad's car (max 50 characters)")
         self.label_input.setMaxLength(50)
         form_layout.addRow("Label *:", self.label_input)
 
@@ -100,12 +100,12 @@ class WatchlistDialog(QDialog):
 
         layout.addWidget(form_group)
 
-        # ── Status label ──────────────────────────────────────────────
+        #    Status label                                               
         self.status_label = QLabel("")
         self.status_label.setStyleSheet("color:#e74c3c; padding:4px;")
         layout.addWidget(self.status_label)
 
-        # ── Close button ─────────────────────────────────────────────
+        #    Close button                                              
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.accept)
         layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
@@ -133,7 +133,7 @@ class WatchlistDialog(QDialog):
         plate_clean = plate.strip().upper()
         if not _PLATE_RE.match(plate_clean):
             self._show_error(
-                "Plate number must be 2–12 alphanumeric characters (letters and digits only).")
+                "Plate number must be 2-12 alphanumeric characters (letters and digits only).")
             return
 
         # Validate label

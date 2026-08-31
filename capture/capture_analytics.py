@@ -221,45 +221,45 @@ class CaptureAnalytics:
                 return "No vehicle captures found in this session."
             
             report = []
-            report.append("📊 VEHICLE CAPTURE SESSION SUMMARY")
+            report.append(" VEHICLE CAPTURE SESSION SUMMARY")
             report.append("=" * 50)
             
             # Basic stats
-            report.append(f"🚗 Total Vehicles Detected: {analysis['total_vehicles_detected']}")
-            report.append(f"📋 Vehicles with License Plates: {analysis['vehicles_with_plates']}")
-            report.append(f"❓ Vehicles without Plates: {analysis['vehicles_without_plates']}")
-            report.append(f"📈 Plate Detection Rate: {analysis['plate_detection_rate']:.1f}%")
+            report.append(f" Total Vehicles Detected: {analysis['total_vehicles_detected']}")
+            report.append(f" Vehicles with License Plates: {analysis['vehicles_with_plates']}")
+            report.append(f"  Vehicles without Plates: {analysis['vehicles_without_plates']}")
+            report.append(f"  Plate Detection Rate: {analysis['plate_detection_rate']:.1f}%")
             
             # Session info
             if analysis['session_start']:
-                report.append(f"⏰ Session Started: {analysis['session_start']}")
-                report.append(f"⏱️  Session Duration: {analysis['session_duration_minutes']:.1f} minutes")
-                report.append(f"🏃 Capture Rate: {analysis['capture_rate_per_hour']:.1f} vehicles/hour")
+                report.append(f"  Session Started: {analysis['session_start']}")
+                report.append(f"    Session Duration: {analysis['session_duration_minutes']:.1f} minutes")
+                report.append(f"  Capture Rate: {analysis['capture_rate_per_hour']:.1f} vehicles/hour")
             
             # Vehicle types
             if analysis['vehicle_types']:
-                report.append("\n🚙 VEHICLE TYPES:")
+                report.append("\n  VEHICLE TYPES:")
                 for vtype, count in sorted(analysis['vehicle_types'].items(), key=lambda x: x[1], reverse=True):
                     percentage = (count / analysis['total_vehicles_detected']) * 100
-                    report.append(f"  • {vtype.title()}: {count} ({percentage:.1f}%)")
+                    report.append(f"  * {vtype.title()}: {count} ({percentage:.1f}%)")
             
             # Top plate patterns
             if analysis['top_plate_patterns']:
-                report.append("\n🔤 TOP LICENSE PLATE PATTERNS:")
+                report.append("\n  TOP LICENSE PLATE PATTERNS:")
                 for pattern, count in analysis['top_plate_patterns']:
-                    report.append(f"  • {pattern}**: {count} plates")
+                    report.append(f"  * {pattern}**: {count} plates")
             
             # AWS processing
             aws_stats = analysis.get('aws_processing_stats', {})
             if aws_stats.get('total_processed', 0) > 0:
-                report.append(f"\n☁️ AWS Processing: {aws_stats['total_processed']} vehicles ({aws_stats['processing_rate']:.1f}%)")
+                report.append(f"\n   AWS Processing: {aws_stats['total_processed']} vehicles ({aws_stats['processing_rate']:.1f}%)")
             
             # Quality metrics
             quality = analysis.get('quality_metrics', {})
             if quality:
-                report.append(f"\n⭐ DETECTION QUALITY:")
-                report.append(f"  • Average Confidence: {quality['avg_confidence']:.2f}")
-                report.append(f"  • High Quality Detections: {quality['high_quality_count']}")
+                report.append(f"\n  DETECTION QUALITY:")
+                report.append(f"  * Average Confidence: {quality['avg_confidence']:.2f}")
+                report.append(f"  * High Quality Detections: {quality['high_quality_count']}")
             
             return "\n".join(report)
             

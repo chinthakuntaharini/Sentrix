@@ -232,27 +232,27 @@ class PerformanceWidget(QWidget):
             if self.video_pane and hasattr(self.video_pane, '_current_fps'):
                 fps = getattr(self.video_pane, '_current_fps', 0)
                 if fps > 10:
-                    status_parts.append("Video: ✓")
+                    status_parts.append("Video:  ")
                 else:
-                    status_parts.append("Video: ⚠")
+                    status_parts.append("Video: [WARN]")
             else:
-                status_parts.append("Video: ✗")
+                status_parts.append("Video:  ")
             
             # Check detection
             if (self.detection_thread and 
                 hasattr(self.detection_thread, '_is_running') and
                 self.detection_thread._is_running):
-                status_parts.append("Detection: ✓")
+                status_parts.append("Detection:  ")
             else:
-                status_parts.append("Detection: ✗")
+                status_parts.append("Detection:  ")
             
             # Check capture
             if (self.capture_thread and 
                 hasattr(self.capture_thread, '_is_running') and
                 self.capture_thread._is_running):
-                status_parts.append("Capture: ✓")
+                status_parts.append("Capture:  ")
             else:
-                status_parts.append("Capture: ✗")
+                status_parts.append("Capture:  ")
             
             status_text = "Status: " + " | ".join(status_parts)
             self.status_label.setText(status_text)
@@ -272,7 +272,7 @@ class PerformanceWidget(QWidget):
         
         color = color_map.get(alert_type, "#FF9800")
         
-        self.status_label.setText(f"⚠️ {message}")
+        self.status_label.setText(f"[WARN]  {message}")
         self.status_label.setStyleSheet(f"color: {color}; font-weight: bold; padding: 2px;")
         
         # Reset after 5 seconds

@@ -17,7 +17,7 @@ class SyncChecker(QObject):
 
     Emits `status_changed(bool)` whenever online/offline state changes.
     Automatically calls `db.sync_to_cloud()` in a worker thread when the
-    connection is restored (offline → online transition).
+    connection is restored (offline -> online transition).
     """
 
     status_changed = pyqtSignal(bool)   # True = online, False = offline
@@ -70,7 +70,7 @@ class SyncChecker(QObject):
             self._last_status = online
             self.status_changed.emit(online)
 
-            # Offline → Online: trigger background sync
+            # Offline -> Online: trigger background sync
             if online:
                 self._trigger_sync()
 

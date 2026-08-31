@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Sentrix - Live Vehicle Surveillance & Traffic Analytics</title>
+  
+  <!-- PWA Metadata & Mobile App Tags -->
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#060911">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Sentrix">
+  <link rel="apple-touch-icon" sizes="192x192" href="/static/icons/icon-192.png">
+  <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
+
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <!-- Stylesheet -->
+  <link rel="stylesheet" href="/static/css/style.css">
+
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+  <div class="app-container">
+    
+    <!-- Top App Bar -->
+    <header class="top-header">
+      <div class="brand-section">
+        <div class="brand-logo-ring">🛡️</div>
+        <div>
+          <h1 class="brand-title">Sentrix</h1>
+          <div class="brand-subtitle">AI Surveillance & Traffic Insights</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="live-badge">
+          <span class="live-dot"></span>
+          <span>LIVE</span>
+        </div>
+        <button id="soundToggleBtn" class="btn-icon" title="Toggle audio alerts">🔊</button>
+        <button class="btn-install-trigger" onclick="triggerPWAInstall()">
+          <span>📲</span>
+          <span>Install App</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Quick Mobile Install Banner -->
+    <div class="mobile-install-banner">
+      <div class="install-banner-text">
+        <span>📲 Install Sentrix App on your phone for full screen & instant alerts</span>
+      </div>
+      <button class="btn-install-trigger" onclick="triggerPWAInstall()" style="flex-shrink: 0;">
+        Install
+      </button>
+    </div>
+
+    <!-- Quick KPI Stats Banner -->
+    <section class="stats-banner">
+      <div class="stat-card" style="--card-accent: var(--accent-cyan);" onclick="switchTab('feed')">
+        <div class="stat-header">
+          <span class="stat-label">Total Inbound</span>
+          <span class="stat-icon">🚗</span>
+        </div>
+        <div class="stat-value" id="statTotalDetections">--</div>
+        <span class="stat-badge badge-cyan">AWS Cloud DB</span>
+      </div>
+
+      <div class="stat-card" style="--card-accent: var(--accent-amber);" onclick="switchTab('known')">
+        <div class="stat-header">
+          <span class="stat-label">3-Day Known</span>
+          <span class="stat-icon">⭐️</span>
+        </div>
+        <div class="stat-value" id="statKnownCars" style="color: #f59e0b;">--</div>
+        <span class="stat-badge badge-known">🔥 3+ Days Streak</span>
+      </div>
+
+      <div class="stat-card" style="--card-accent: var(--accent-rose);" onclick="switchTab('analytics')">
+        <div class="stat-header">
+          <span class="stat-label">Peak Rush Hour</span>
+          <span class="stat-icon">🕒</span>
+        </div>
+        <div class="stat-value" id="statPeakHour" style="color: #f87171;">--:--</div>
+        <span class="stat-badge badge-peak">Rush Time</span>
+      </div>
+
+      <div class="stat-card" style="--card-accent: var(--accent-emerald);" onclick="switchTab('feed')">
+        <div class="stat-header">
+          <span class="stat-label">Visitors / New</span>
+          <span class="stat-icon">📋</span>
+        </div>
+        <div class="stat-value" id="statVisitors" style="color: #34d399;">--</div>
+        <span class="stat-badge badge-visitor">Non-Residents</span>
+      </div>
+    </section>
+
+    <!-- Horizontal Scrollable Filter Chips -->
+    <div id="filterChipsBar" class="filter-chips-container">
+      <button class="filter-chip active" data-filter="ALL">All Vehicles</button>
+      <button class="filter-chip" data-filter="KNOWN">⭐️ Known Cars (3+ Days)</button>
+      <button class="filter-chip" data-filter="VISITOR">🚗 Visitors</button>
+      <button class="filter-chip" data-filter="WATCHLIST">🚨 Watchlist</button>
+    </div>
+
+    <!-- Search Box -->
+    <div class="search-box-wrapper">
+      <span class="search-icon">🔍</span>
+      <input type="text" id="searchInput" class="search-input" placeholder="Search Plate Number, State, Vehicle Make...">
+    </div>
+
+    <!-- =====================================================================
+         Tab 1: Live Vehicle Feed
+         ===================================================================== -->
+    <main id="tab-feed" class="tab-content active">
+      <div id="liveFeedGrid" class="feed-grid">
+        <div class="empty-state">
+          <div class="empty-icon">⏳</div>
+          <p>Connecting to AWS DynamoDB Live Stream...</p>
+        </div>
+      </div>
+    </main>
+
+    <!-- =====================================================================
+         Tab 2: Analytics & Peak Traffic Density
+         ===================================================================== -->
+    <section id="tab-analytics" class="tab-content">
+      <div class="analytics-grid">
+        
+        <!-- Hourly Peak Density Chart -->
+        <div class="analytics-card">
+          <div class="chart-header">
+            <div>
+              <div class="chart-title">🕒 Hourly Traffic Density & Rush Peaks</div>
+              <div class="chart-desc">24-hour vehicle volume (tap bar to inspect).</div>
+            </div>
+            <span class="stat-badge badge-peak">Rush Hours</span>
+          </div>
+          <div class="chart-container">
+            <canvas id="hourlyDensityCanvas"></canvas>
+          </div>
+        </div>
+
+        <!-- State Distribution Breakdown -->
+        <div class="analytics-card">
+          <div class="chart-header">
+            <div>
+              <div class="chart-title">🗺️ State-Wise Distribution</div>
+              <div class="chart-desc">Tap any state to filter incoming feed.</div>
+            </div>
+          </div>
+          <div id="stateDistributionList" class="state-list">
+            <div class="empty-state"><p>Loading state distribution...</p></div>
+          </div>
+        </div>
+
+        <!-- Vehicle Classification Donut -->
+        <div class="analytics-card">
+          <div class="chart-header">
+            <div class="chart-title">🚗 Vehicle Classification</div>
+          </div>
+          <div class="chart-container" style="height: 200px;">
+            <canvas id="vehicleTypeCanvas"></canvas>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         Tab 3: Known Cars (3-Day Consecutive Streak)
+         ===================================================================== -->
+    <section id="tab-known" class="tab-content">
+      <div class="stat-card" style="margin-bottom: 14px; --card-accent: #f59e0b;">
+        <h3 style="color: #f59e0b; font-size: 1rem; margin-bottom: 4px;">⭐️ 3-Day Consecutive Recognition Engine</h3>
+        <p style="font-size: 0.78rem; color: var(--text-secondary);">Vehicles that enter for 3 consecutive days are automatically verified as Regular Residents / Staff.</p>
+      </div>
+
+      <div id="knownCarsGrid" class="feed-grid">
+        <div class="empty-state">
+          <div class="empty-icon">⏳</div>
+          <p>Analyzing consecutive entry records...</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         Tab 4: Watchlist & Security Alerts
+         ===================================================================== -->
+    <section id="tab-watchlist" class="tab-content">
+      <div class="chart-header" style="margin-bottom: 14px;">
+        <div>
+          <h2 style="font-size: 1.05rem; color: #f43f5e;">🚨 Security Watchlist & Flags</h2>
+          <p style="font-size: 0.75rem; color: var(--text-secondary);">Real-time alerts trigger instant sound warnings for flagged plates.</p>
+        </div>
+      </div>
+      <div id="watchlistContainer">
+        <div class="empty-state"><p>Loading watchlist...</p></div>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- Mobile Bottom Navigation Bar -->
+  <nav class="bottom-nav">
+    <button class="nav-item active" data-tab="feed">
+      <span class="icon">📡</span>
+      <span>Live Feed</span>
+    </button>
+    <button class="nav-item" data-tab="analytics">
+      <span class="icon">📊</span>
+      <span>Analytics</span>
+    </button>
+    <button class="nav-item" data-tab="known">
+      <span class="icon">⭐️</span>
+      <span>Known Cars</span>
+    </button>
+    <button class="nav-item" data-tab="watchlist">
+      <span class="icon">🚨</span>
+      <span>Watchlist</span>
+    </button>
+  </nav>
+
+  <!-- Vehicle Detail Bottom Sheet Modal -->
+  <div id="vehicleModal" class="modal-backdrop" onclick="if(event.target === this) closeVehicleModal()">
+    <div class="bottom-sheet">
+      <div class="sheet-grabber"></div>
+      <button class="modal-close-btn" onclick="closeVehicleModal()">✕</button>
+      <div id="modalContent">
+        <!-- Filled dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Step-by-Step Mobile Installation Guide Modal -->
+  <div id="installGuideModal" class="modal-backdrop" onclick="if(event.target === this) closeInstallGuideModal()">
+    <div class="bottom-sheet">
+      <div class="sheet-grabber"></div>
+      <button class="modal-close-btn" onclick="closeInstallGuideModal()">✕</button>
+      
+      <div style="text-align: center; margin-bottom: 16px;">
+        <div style="font-size: 2.2rem; margin-bottom: 4px;">📲</div>
+        <h3 style="font-size: 1.15rem; color: #ffffff;">Install Sentrix on Phone</h3>
+        <p style="font-size: 0.8rem; color: #94a3b8;">Use Sentrix as a standalone full-screen mobile app with instant live updates.</p>
+      </div>
+
+      <div id="installGuideContent">
+        <!-- Filled dynamically based on iOS vs Android -->
+      </div>
+
+      <button onclick="closeInstallGuideModal()" style="width: 100%; background: var(--accent-cyan); color: #050b14; font-weight: 800; padding: 12px; border-radius: 10px; border: none; font-size: 0.9rem; cursor: pointer; margin-top: 8px;">
+        Got it!
+      </button>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- App Scripts -->
+  <script src="/static/js/pwa.js"></script>
+  <script src="/static/js/state_detector.js"></script>
+  <script src="/static/js/analytics.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

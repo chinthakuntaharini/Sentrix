@@ -34,6 +34,16 @@ class SentrixApp(QObject):
     def __init__(self, qt_app: QApplication):
         super().__init__()
         self.qt_app = qt_app
+        
+        # Set application icon
+        try:
+            from PyQt6.QtGui import QIcon
+            icon_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sentrix_icon.ico")
+            if os.path.exists(icon_path):
+                self.qt_app.setWindowIcon(QIcon(icon_path))
+        except Exception:
+            pass
+
         self.settings: AppSettings = load_settings()
         self.auth_tokens: Optional[dict] = None
 
@@ -87,7 +97,7 @@ class SentrixApp(QObject):
     # ------------------------------------------------------------------
 
     def _initialize_database(self):
-        """Init DynamoDB manager and ensure tables. Shows retry dialog if Local is down."""
+        """Init DynamoDB manager and ensure tables."""
         
         # Check for offline mode override
         if os.environ.get('SENTRIX_OFFLINE_MODE') == '1':
@@ -99,10 +109,18 @@ class SentrixApp(QObject):
         try:
             from database.dynamodb_manager import DynamoDBManager
             self.db_manager = DynamoDBManager(
-                region=self.settings['aws_region'],
-                local_endpoint=f"http://localhost:{self.settings['dynamodb_local_port']}"
+                region=self.settings.get('aws_region', 'us-east-1'),
+                local_endpoint=f"http://localhost:{self.settings.get('dynamodb_local_port', 8000)}",
+                aws_access_key_id=self.settings.get('aws_access_key_id', ''),
+                aws_secret_access_key=self.settings.get('aws_secret_access_key', ''),
+                aws_session_token=self.settings.get('aws_session_token', ''),
+                database_mode=self.settings.get('database_mode', 'cloud'),
+                detections_table=self.settings.get('aws_dynamodb_detections_table', 'Sentrix-detections'),
+                watchlist_table=self.settings.get('aws_dynamodb_watchlist_table', 'Sentrix-watchlist'),
+                alerts_table=self.settings.get('aws_dynamodb_alerts_table', 'Sentrix-alerts'),
+                vehicles_table=self.settings.get('aws_dynamodb_vehicles_table', 'sentrix-vehicles')
             )
-            # Wire token auto-refresh (Task 19 / Req 11.5)
+            # Wire token auto-refresh
             self.db_manager.set_token_refresh_callback(self._refresh_tokens)
             logger.info("DynamoDB manager initialized")
             self._try_ensure_tables()
@@ -128,39 +146,36 @@ class SentrixApp(QObject):
         return new_tokens
 
     def _try_ensure_tables(self):
-        """Try to create tables; on failure show warning and start 30-second retry."""
+        """Try to verify or create tables."""
         if not self.db_manager:
             return
         try:
             self.db_manager.ensure_tables_exist()
             logger.info("Database tables verified/created")
-            # Stop retry timer if it was running
             if self._db_retry_timer and self._db_retry_timer.isActive():
                 self._db_retry_timer.stop()
         except Exception as e:
-            logger.warning(f"ensure_tables_exist failed: {e}")
-            # Check if user wants offline mode
-            if not (self._db_retry_timer and self._db_retry_timer.isActive()):
+            logger.warning(f"ensure_tables_exist notice: {e}")
+            db_mode = self.settings.get('database_mode', 'cloud')
+            if db_mode == 'local' and not (self._db_retry_timer and self._db_retry_timer.isActive()):
                 reply = QMessageBox.question(
                     None,
                     "Database Connection Failed",
                     "Could not connect to DynamoDB Local.\n\n"
                     "Choose an option:\n\n"
-                    "• YES: Continue in OFFLINE MODE (detections shown in UI only)\n"
-                    "• NO: Keep trying to connect to database\n\n"
-                    f"To fix database: start DynamoDB Local on port "
+                    "* YES: Continue in OFFLINE MODE (detections shown in UI only)\n"
+                    "* NO: Keep trying to connect to local database\n\n"
+                    f"To fix: start DynamoDB Local on port "
                     f"{self.settings.get('dynamodb_local_port', 8000)}.",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes
                 )
                 
                 if reply == QMessageBox.StandardButton.Yes:
-                    # User chose offline mode - disable database operations
-                    logger.info("User selected OFFLINE MODE - disabling database operations")
-                    self.db_manager = None  # Disable database completely
+                    logger.info("User selected OFFLINE MODE")
+                    self.db_manager = None
                     self._offline_mode = True
                 else:
-                    # User wants to keep trying - start retry timer
                     self._db_retry_timer = QTimer(self)
                     self._db_retry_timer.setInterval(30_000)
                     self._db_retry_timer.timeout.connect(self._try_ensure_tables)
@@ -222,17 +237,17 @@ class SentrixApp(QObject):
         from PyQt6.QtCore import Qt, QTimer
 
         steps = [
-            ("🔧 Loading AI engine...", self._try_import_torch),
-            ("🚗 Loading vehicle detector...", self._try_import_yolo),
-            ("📝 Loading OCR engines...", self._try_import_easyocr),
-            ("🎨 Loading classifiers...", self._try_import_classifiers),
-            ("⚠️ Loading alert system...", self._try_import_alerts),
-            ("✅ Finalizing initialization...", self._finalize_init),
+            (" Loading AI engine...", self._try_import_torch),
+            (" Loading vehicle detector...", self._try_import_yolo),
+            (" Loading OCR engines...", self._try_import_easyocr),
+            (" Loading classifiers...", self._try_import_classifiers),
+            ("[WARN]  Loading alert system...", self._try_import_alerts),
+            ("[OK] Finalizing initialization...", self._finalize_init),
         ]
 
         # Enhanced progress dialog with better styling
         progress = QProgressDialog()
-        progress.setWindowTitle("🚀 Sentrix - Starting Up")
+        progress.setWindowTitle("[API] Sentrix - Starting Up")
         progress.setWindowModality(Qt.WindowModality.ApplicationModal)
         progress.setMinimumDuration(0)
         progress.setMinimumWidth(450)
@@ -296,7 +311,7 @@ class SentrixApp(QObject):
                 # Continue with other steps even if one fails
                 continue
 
-        progress.setLabelText("🎉 Sentrix initialized successfully!\n\nStarting application...")
+        progress.setLabelText(" Sentrix initialized successfully!\n\nStarting application...")
         progress.setValue(len(steps))
         QApplication.processEvents()
         
@@ -313,9 +328,9 @@ class SentrixApp(QObject):
     def _try_import_torch(self):
         try:
             import torch  # noqa: F401
-            logger.info(f"✅ torch pre-loaded: {torch.__version__}")
+            logger.info(f"[OK] torch pre-loaded: {torch.__version__}")
         except Exception as e:
-            logger.warning(f"❌ torch pre-load failed: {e}")
+            logger.warning(f"[ERR] torch pre-load failed: {e}")
 
     def _try_import_yolo(self):
         try:
@@ -324,9 +339,9 @@ class SentrixApp(QObject):
             from detection.vehicle_detector import VehicleDetector
             self._preloaded_vehicle_detector = VehicleDetector(
                 confidence_threshold=self.settings.get('confidence_threshold', 0.5))
-            logger.info("✅ YOLOv8 pre-loaded successfully")
+            logger.info("[OK] YOLOv8 pre-loaded successfully")
         except Exception as e:
-            logger.warning(f"❌ YOLOv8 pre-load failed: {e}")
+            logger.warning(f"[ERR] YOLOv8 pre-load failed: {e}")
             self._preloaded_vehicle_detector = None
 
     def _try_import_easyocr(self):
@@ -400,13 +415,13 @@ class SentrixApp(QObject):
                 # EasyOCR is always available as fallback
                 available_ocr.append("EasyOCR")
                 
-                logger.info(f"✅ OCR engines loaded: {', '.join(available_ocr)}")
+                logger.info(f"[OK] OCR engines loaded: {', '.join(available_ocr)}")
                 
             else:
                 self._preloaded_ocr_reader = None
                 logger.info("OCR disabled in settings")
         except Exception as e:
-            logger.warning(f"❌ OCR pre-load failed: {e}")
+            logger.warning(f"[ERR] OCR pre-load failed: {e}")
             self._preloaded_ocr_reader = None
 
     def _try_import_classifiers(self):
@@ -416,7 +431,7 @@ class SentrixApp(QObject):
             try:
                 from classification.color_classifier import ColorClassifier
                 self._preloaded_color_classifier = ColorClassifier()
-                logger.info("✅ Color classifier loaded")
+                logger.info("[OK] Color classifier loaded")
             except Exception as e:
                 logger.warning(f"Color classifier failed: {e}")
                 self._preloaded_color_classifier = None
@@ -425,13 +440,13 @@ class SentrixApp(QObject):
             try:
                 from classification.make_model_classifier import MakeModelClassifier
                 self._preloaded_make_model_classifier = MakeModelClassifier()
-                logger.info("✅ Make/model classifier loaded")
+                logger.info("[OK] Make/model classifier loaded")
             except Exception as e:
                 logger.warning(f"Make/model classifier failed: {e}")
                 self._preloaded_make_model_classifier = None
                 
         except Exception as e:
-            logger.warning(f"❌ Classifier loading failed: {e}")
+            logger.warning(f"[ERR] Classifier loading failed: {e}")
             self._preloaded_color_classifier = None
             self._preloaded_make_model_classifier = None
 
@@ -440,9 +455,9 @@ class SentrixApp(QObject):
         try:
             from alerts.alert_engine import AlertEngine
             self._preloaded_alert_engine = AlertEngine()
-            logger.info("✅ Alert engine loaded")
+            logger.info("[OK] Alert engine loaded")
         except Exception as e:
-            logger.warning(f"❌ Alert engine failed: {e}")
+            logger.warning(f"[ERR] Alert engine failed: {e}")
             self._preloaded_alert_engine = None
     
     def _finalize_init(self):
@@ -460,15 +475,15 @@ class SentrixApp(QObject):
         if getattr(self, '_preloaded_alert_engine', None):
             components_loaded.append("Alert System")
         
-        logger.info(f"🎉 Initialization complete! Loaded: {', '.join(components_loaded) if components_loaded else 'Basic components'}")
+        logger.info(f" Initialization complete! Loaded: {', '.join(components_loaded) if components_loaded else 'Basic components'}")
         
         # Log system readiness status
         if len(components_loaded) >= 2:
-            logger.info("🚀 System ready for high-performance operation")
+            logger.info("[API] System ready for high-performance operation")
         elif len(components_loaded) >= 1:
-            logger.info("⚠️ System ready with limited functionality")
+            logger.info("[WARN]  System ready with limited functionality")
         else:
-            logger.warning("❌ System running in minimal mode")
+            logger.warning("[ERR] System running in minimal mode")
 
     def _preload_pipeline_with_fallback(self):
         """Enhanced pipeline loading with comprehensive fallback handling."""
@@ -484,7 +499,7 @@ class SentrixApp(QObject):
     # ------------------------------------------------------------------
 
     def _on_session_expired(self):
-        """Handle expired auth session — hide main window, re-show login."""
+        """Handle expired auth session -- hide main window, re-show login."""
         logger.warning("Authentication session expired")
 
         if self.sync_checker:

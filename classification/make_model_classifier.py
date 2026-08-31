@@ -160,7 +160,7 @@ class MakeModelClassifier:
             input_tensor = self.transform(rgb_image).unsqueeze(0).to(self.device)
             
             # Get features from model
-            with torch.no_grad():
+            with torch.inference_mode():
                 if hasattr(self.model, 'features'):
                     features = self.model.features(input_tensor)
                     # Global average pooling
@@ -431,7 +431,7 @@ class MakeModelClassifier:
                 models = self.indian_vehicles[make][:5]  # Show top 5 models
                 for i, m in enumerate(models):
                     y_pos = y_start + 140 + i * 20
-                    marker = "→" if m == model else "•"
+                    marker = "->" if m == model else "*"
                     cv2.putText(visualization, f"{marker} {m}", 
                                (x_start + 10, y_pos), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (50, 50, 50), 1)
             
