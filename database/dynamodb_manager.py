@@ -1,245 +1,377 @@
 """
 DynamoDB Manager for Sentrix Desktop Application
 
-Provides database abstraction for both DynamoDB Local (offline) and AWS DynamoDB (online).
-Handles automatic detection of connectivity and seamless switching between endpoints.
+Provides unified database abstraction for:
+- Direct AWS Cloud Database (Amazon DynamoDB)
+- Auto mode (Cloud when connected, local/memory buffer when offline, with sync)
+- DynamoDB Local (Offline development)
 """
 
 import logging
 import socket
 import time
 import uuid
+import math
+from decimal import Decimal
 from typing import List, Dict, Any, Optional, Tuple
 import boto3
-from botocore.exceptions import ClientError, EndpointConnectionError
+from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
 import csv
+
+from botocore.config import Config
 
 logger = logging.getLogger(__name__)
 
+# Fast timeout config to prevent UI freezes on unreachable endpoints
+FAST_BOTO_CONFIG = Config(
+    connect_timeout=2,
+    read_timeout=3,
+    retries={'max_attempts': 2}
+)
+
+
 class DynamoDBManager:
     """
-    Database manager that automatically switches between DynamoDB Local and AWS DynamoDB
-    based on internet connectivity.
+    Database manager connecting Sentrix to AWS Cloud DynamoDB with seamless offline sync.
     """
-    
-    def __init__(self, region: str = "us-east-1", local_endpoint: str = "http://localhost:8000"):
-        self.region = region
+
+    def __init__(self,
+                 region: str = "us-east-1",
+                 local_endpoint: str = "http://localhost:8000",
+                 aws_access_key_id: str = "",
+                 aws_secret_access_key: str = "",
+                 aws_session_token: str = "",
+                 database_mode: str = "cloud",
+                 detections_table: str = "Sentrix-detections",
+                 watchlist_table: str = "Sentrix-watchlist",
+                 alerts_table: str = "Sentrix-alerts",
+                 vehicles_table: str = "sentrix-vehicles"):
+
+        self.region = region.strip() if region else "us-east-1"
         self.local_endpoint = local_endpoint
+        self.aws_access_key_id = aws_access_key_id.strip() if aws_access_key_id else ""
+        self.aws_secret_access_key = aws_secret_access_key.strip() if aws_secret_access_key else ""
+        self.aws_session_token = aws_session_token.strip() if aws_session_token else ""
+        self.database_mode = database_mode.lower() if database_mode else "cloud"
+
+        # Table names
+        self.detections_table_name = detections_table
+        self.watchlist_table_name = watchlist_table
+        self.alerts_table_name = alerts_table
+        self.vehicles_table_name = vehicles_table
+
+        # Cache for connectivity check
         self._last_connectivity_check = 0
         self._connectivity_cache_duration = 5  # seconds
         self._is_online_cached = False
 
-        # In-memory buffer for when DynamoDB Local is unreachable
-        self._buffer = []
-        self._buffer_max_size = 100
+        # In-memory buffer for offline resiliency
+        self._buffer: List[Dict[str, Any]] = []
+        self._buffer_max_size = 500
 
-        # Table names
-        self.detections_table_name = "Sentrix-detections"
-        self.watchlist_table_name = "Sentrix-watchlist"
-        self.alerts_table_name = "Sentrix-alerts"
-
-        # Token refresh callback — set by SentrixApp after login
-        # Signature: () -> dict | None   (returns fresh AuthTokens or None on failure)
+        # Token refresh callback
         self._token_refresh_callback = None
 
-        # Initialize boto3 resources
-        self._init_clients()
+        # Boto3 resources
+        self.cloud_dynamodb = None
+        self.local_dynamodb = None
+        self.cloud_client = None
 
-        logger.info(f"DynamoDB Manager initialized (region: {region}, local: {local_endpoint})")
+        self._init_clients()
+        logger.info(f"DynamoDB Manager initialized (Mode: {self.database_mode}, Region: {self.region})")
 
     def set_token_refresh_callback(self, callback) -> None:
-        """
-        Register a callable that will be invoked when an AWS call returns
-        ExpiredTokenException.  The callback should return fresh AuthTokens
-        or None if refresh fails (triggering session expiry).
-        """
+        """Register a callback for AWS ExpiredTokenException refresh."""
         self._token_refresh_callback = callback
-    
+
+    def _get_session(self) -> boto3.Session:
+        """Create boto3 Session with configured credentials if provided."""
+        kwargs = {"region_name": self.region}
+        if self.aws_access_key_id and self.aws_secret_access_key:
+            kwargs["aws_access_key_id"] = self.aws_access_key_id
+            kwargs["aws_secret_access_key"] = self.aws_secret_access_key
+            if self.aws_session_token:
+                kwargs["aws_session_token"] = self.aws_session_token
+        return boto3.Session(**kwargs)
+
     def _init_clients(self):
-        """Initialize boto3 DynamoDB clients for both local and cloud."""
+        """Initialize boto3 DynamoDB clients for cloud and local endpoints."""
         try:
-            # Cloud client
-            self.cloud_dynamodb = boto3.resource('dynamodb', region_name=self.region)
-            
+            session = self._get_session()
+            self.cloud_dynamodb = session.resource('dynamodb', region_name=self.region, config=FAST_BOTO_CONFIG)
+            self.cloud_client = session.client('dynamodb', region_name=self.region, config=FAST_BOTO_CONFIG)
+            logger.info("Cloud DynamoDB client initialized")
+        except Exception as e:
+            logger.warning(f"Could not initialize Cloud DynamoDB client: {e}")
+            self.cloud_dynamodb = None
+            self.cloud_client = None
+
+        try:
             # Local client
             self.local_dynamodb = boto3.resource(
                 'dynamodb',
                 region_name=self.region,
-                endpoint_url=self.local_endpoint
+                endpoint_url=self.local_endpoint,
+                config=FAST_BOTO_CONFIG
             )
-            
-            logger.info("DynamoDB clients initialized")
-            
         except Exception as e:
-            logger.error(f"Failed to initialize DynamoDB clients: {e}")
-            # Create placeholder clients
-            self.cloud_dynamodb = None
+            logger.debug(f"Local DynamoDB not available: {e}")
             self.local_dynamodb = None
-    
+
+    def is_local_running(self) -> bool:
+        """Check if DynamoDB local endpoint is actually listening."""
+        try:
+            import urllib.parse
+            parsed = urllib.parse.urlparse(self.local_endpoint)
+            host = parsed.hostname or "localhost"
+            port = parsed.port or 8000
+            socket.create_connection((host, port), timeout=0.3).close()
+            return True
+        except Exception:
+            return False
+
     def is_online(self) -> bool:
-        """
-        Check if the machine has internet access to AWS DynamoDB.
-        
-        Uses caching to avoid excessive DNS/network calls.
-        
-        Returns:
-            True if online, False if offline
-        """
+        """Check if AWS Cloud DynamoDB endpoint is reachable."""
+        if self.database_mode == "local":
+            return False
+
         current_time = time.time()
-        
-        # Return cached result if within cache duration
         if current_time - self._last_connectivity_check < self._connectivity_cache_duration:
             return self._is_online_cached
-        
+
         try:
-            # Try to connect to AWS DynamoDB endpoint
             host = f"dynamodb.{self.region}.amazonaws.com"
-            socket.create_connection((host, 443), timeout=1).close()
+            socket.create_connection((host, 443), timeout=1.5).close()
             self._is_online_cached = True
-            
-        except (socket.error, socket.timeout):
+        except (socket.error, socket.timeout, Exception):
             self._is_online_cached = False
-        
+
         self._last_connectivity_check = current_time
-        logger.debug(f"Connectivity check: {'online' if self._is_online_cached else 'offline'}")
-        
         return self._is_online_cached
-    
+
     def _get_active_dynamodb(self):
-        """Get the active DynamoDB resource based on connectivity."""
+        """Get the active DynamoDB resource based on configuration and connectivity."""
+        if self.database_mode == "local":
+            return self.local_dynamodb if self.is_local_running() else None
+        if self.database_mode == "cloud":
+            return self.cloud_dynamodb
+        # Auto mode
         if self.is_online() and self.cloud_dynamodb:
             return self.cloud_dynamodb
-        else:
-            return self.local_dynamodb
+        return self.local_dynamodb if self.is_local_running() else None
 
-    def _call_with_token_refresh(self, fn):
+    # ------------------------------------------------------------------
+    # Diagnostics & Cloud Connection Testing
+    # ------------------------------------------------------------------
+
+    def test_cloud_connection(self) -> Tuple[bool, str, Dict[str, Any]]:
         """
-        Call fn().  If AWS raises ExpiredTokenException, attempt one token
-        refresh via the registered callback, reinitialise boto3 clients with
-        the new credentials, then retry fn() once.
+        Test direct connection to AWS Cloud DynamoDB.
+        Returns (success, status_message, details_dict).
         """
         try:
-            return fn()
+            start_time = time.time()
+            session = self._get_session()
+            client = session.client('dynamodb', region_name=self.region)
+            response = client.list_tables()
+            latency_ms = round((time.time() - start_time) * 1000, 1)
+
+            tables = response.get('TableNames', [])
+            required = [self.detections_table_name, self.watchlist_table_name, self.alerts_table_name]
+            existing_required = [t for t in required if t in tables]
+
+            details = {
+                "region": self.region,
+                "latency_ms": latency_ms,
+                "total_tables": len(tables),
+                "existing_required_tables": existing_required,
+                "missing_tables": [t for t in required if t not in tables]
+            }
+
+            if len(existing_required) == len(required):
+                msg = f"Connected to AWS Cloud DynamoDB in {self.region} ({latency_ms}ms). All tables exist."
+            else:
+                missing_str = ", ".join(details["missing_tables"])
+                msg = f"Connected to AWS ({latency_ms}ms), but missing tables: {missing_str}."
+
+            return True, msg, details
+
+        except NoCredentialsError:
+            return False, "AWS credentials not found. Please provide Access Key & Secret Key.", {}
         except ClientError as e:
-            code = e.response.get('Error', {}).get('Code', '')
-            if code in ('ExpiredTokenException', 'ExpiredToken', 'TokenExpiredException'):
-                logger.info("AWS token expired — attempting refresh")
-                if self._token_refresh_callback:
-                    new_tokens = self._token_refresh_callback()
-                    if new_tokens:
-                        self._init_clients()   # boto3 re-reads env / credential chain
-                        return fn()            # one retry
-                # Refresh failed or no callback — re-raise so caller knows
-            raise
-    
+            code = e.response.get('Error', {}).get('Code', 'ClientError')
+            msg = e.response.get('Error', {}).get('Message', str(e))
+            return False, f"AWS Error ({code}): {msg}", {}
+        except Exception as e:
+            return False, f"Connection Failed: {str(e)}", {}
+
+    # ------------------------------------------------------------------
+    # Table Provisioning & Verification
+    # ------------------------------------------------------------------
+
     def ensure_tables_exist(self):
         """
-        Create all required DynamoDB tables if they don't already exist.
-        ResourceInUseException is treated as a no-op.
+        Create all required DynamoDB tables in the active endpoint if they don't already exist.
+        Uses Pay-Per-Request (On-Demand) billing mode for AWS Cloud tables.
         """
+        dynamodb = self._get_active_dynamodb()
+        if not dynamodb:
+            logger.warning("No DynamoDB resource available to ensure tables exist")
+            return
+
+        is_cloud = (dynamodb == self.cloud_dynamodb)
+        billing_mode = 'PAY_PER_REQUEST' if is_cloud else None
+
         try:
-            dynamodb = self._get_active_dynamodb()
-            if not dynamodb:
-                logger.warning("No DynamoDB client available for ensure_tables_exist")
-                return
-
             existing = {t.name for t in dynamodb.tables.all()}
-
-            # ── Sentrix-detections ─────────────────────────────────────
-            if self.detections_table_name not in existing:
-                try:
-                    dynamodb.create_table(
-                        TableName=self.detections_table_name,
-                        KeySchema=[
-                            {'AttributeName': 'detection_id', 'KeyType': 'HASH'},
-                            {'AttributeName': 'timestamp',    'KeyType': 'RANGE'},
-                        ],
-                        AttributeDefinitions=[
-                            {'AttributeName': 'detection_id',  'AttributeType': 'S'},
-                            {'AttributeName': 'timestamp',     'AttributeType': 'S'},
-                            {'AttributeName': 'plate_number',  'AttributeType': 'S'},
-                            {'AttributeName': 'synced',        'AttributeType': 'S'},
-                        ],
-                        GlobalSecondaryIndexes=[
-                            {
-                                'IndexName': 'PlateIndex',
-                                'KeySchema': [
-                                    {'AttributeName': 'plate_number', 'KeyType': 'HASH'},
-                                    {'AttributeName': 'timestamp',    'KeyType': 'RANGE'},
-                                ],
-                                'Projection': {'ProjectionType': 'ALL'},
-                                'ProvisionedThroughput': {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
-                            },
-                            {
-                                'IndexName': 'SyncIndex',
-                                'KeySchema': [
-                                    {'AttributeName': 'synced',    'KeyType': 'HASH'},
-                                    {'AttributeName': 'timestamp', 'KeyType': 'RANGE'},
-                                ],
-                                'Projection': {'ProjectionType': 'ALL'},
-                                'ProvisionedThroughput': {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
-                            },
-                        ],
-                        ProvisionedThroughput={'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
-                    )
-                    logger.info(f"Created table: {self.detections_table_name}")
-                except ClientError as e:
-                    if e.response['Error']['Code'] != 'ResourceInUseException':
-                        raise
-
-            # ── Sentrix-watchlist ──────────────────────────────────────
-            if self.watchlist_table_name not in existing:
-                try:
-                    dynamodb.create_table(
-                        TableName=self.watchlist_table_name,
-                        KeySchema=[{'AttributeName': 'entry_id', 'KeyType': 'HASH'}],
-                        AttributeDefinitions=[{'AttributeName': 'entry_id', 'AttributeType': 'S'}],
-                        ProvisionedThroughput={'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
-                    )
-                    logger.info(f"Created table: {self.watchlist_table_name}")
-                except ClientError as e:
-                    if e.response['Error']['Code'] != 'ResourceInUseException':
-                        raise
-
-            # ── Sentrix-alerts ─────────────────────────────────────────
-            if self.alerts_table_name not in existing:
-                try:
-                    dynamodb.create_table(
-                        TableName=self.alerts_table_name,
-                        KeySchema=[
-                            {'AttributeName': 'alert_id',  'KeyType': 'HASH'},
-                            {'AttributeName': 'timestamp', 'KeyType': 'RANGE'},
-                        ],
-                        AttributeDefinitions=[
-                            {'AttributeName': 'alert_id',  'AttributeType': 'S'},
-                            {'AttributeName': 'timestamp', 'AttributeType': 'S'},
-                        ],
-                        ProvisionedThroughput={'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5},
-                    )
-                    logger.info(f"Created table: {self.alerts_table_name}")
-                except ClientError as e:
-                    if e.response['Error']['Code'] != 'ResourceInUseException':
-                        raise
-
-            logger.info("All DynamoDB tables verified/created")
-
         except Exception as e:
-            logger.error(f"Error ensuring tables exist: {e}")
-            raise
-    
+            logger.error(f"Failed to list tables: {e}")
+            return
+
+        # 1. Sentrix-detections table
+        if self.detections_table_name not in existing:
+            try:
+                kwargs: Dict[str, Any] = {
+                    "TableName": self.detections_table_name,
+                    "KeySchema": [
+                        {'AttributeName': 'detection_id', 'KeyType': 'HASH'},
+                        {'AttributeName': 'timestamp',    'KeyType': 'RANGE'},
+                    ],
+                    "AttributeDefinitions": [
+                        {'AttributeName': 'detection_id',  'AttributeType': 'S'},
+                        {'AttributeName': 'timestamp',     'AttributeType': 'S'},
+                        {'AttributeName': 'plate_number',  'AttributeType': 'S'},
+                        {'AttributeName': 'synced',        'AttributeType': 'S'},
+                    ],
+                    "GlobalSecondaryIndexes": [
+                        {
+                            'IndexName': 'PlateIndex',
+                            'KeySchema': [
+                                {'AttributeName': 'plate_number', 'KeyType': 'HASH'},
+                                {'AttributeName': 'timestamp',    'KeyType': 'RANGE'},
+                            ],
+                            'Projection': {'ProjectionType': 'ALL'},
+                        },
+                        {
+                            'IndexName': 'SyncIndex',
+                            'KeySchema': [
+                                {'AttributeName': 'synced',    'KeyType': 'HASH'},
+                                {'AttributeName': 'timestamp', 'KeyType': 'RANGE'},
+                            ],
+                            'Projection': {'ProjectionType': 'ALL'},
+                        },
+                    ]
+                }
+                if billing_mode == 'PAY_PER_REQUEST':
+                    kwargs["BillingMode"] = 'PAY_PER_REQUEST'
+                else:
+                    kwargs["ProvisionedThroughput"] = {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5}
+                    for gsi in kwargs["GlobalSecondaryIndexes"]:
+                        gsi["ProvisionedThroughput"] = {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5}
+
+                dynamodb.create_table(**kwargs)
+                logger.info(f"Created table: {self.detections_table_name}")
+            except ClientError as e:
+                if e.response.get('Error', {}).get('Code') != 'ResourceInUseException':
+                    raise
+
+        # 2. Sentrix-watchlist table
+        if self.watchlist_table_name not in existing:
+            try:
+                kwargs = {
+                    "TableName": self.watchlist_table_name,
+                    "KeySchema": [{'AttributeName': 'entry_id', 'KeyType': 'HASH'}],
+                    "AttributeDefinitions": [
+                        {'AttributeName': 'entry_id', 'AttributeType': 'S'},
+                        {'AttributeName': 'plate_number', 'AttributeType': 'S'}
+                    ],
+                    "GlobalSecondaryIndexes": [
+                        {
+                            'IndexName': 'PlateIndex',
+                            'KeySchema': [{'AttributeName': 'plate_number', 'KeyType': 'HASH'}],
+                            'Projection': {'ProjectionType': 'ALL'},
+                        }
+                    ]
+                }
+                if billing_mode == 'PAY_PER_REQUEST':
+                    kwargs["BillingMode"] = 'PAY_PER_REQUEST'
+                else:
+                    kwargs["ProvisionedThroughput"] = {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5}
+                    kwargs["GlobalSecondaryIndexes"][0]["ProvisionedThroughput"] = {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5}
+
+                dynamodb.create_table(**kwargs)
+                logger.info(f"Created table: {self.watchlist_table_name}")
+            except ClientError as e:
+                if e.response.get('Error', {}).get('Code') != 'ResourceInUseException':
+                    raise
+
+        # 3. Sentrix-alerts table
+        if self.alerts_table_name not in existing:
+            try:
+                kwargs = {
+                    "TableName": self.alerts_table_name,
+                    "KeySchema": [
+                        {'AttributeName': 'alert_id',  'KeyType': 'HASH'},
+                        {'AttributeName': 'timestamp', 'KeyType': 'RANGE'},
+                    ],
+                    "AttributeDefinitions": [
+                        {'AttributeName': 'alert_id',  'AttributeType': 'S'},
+                        {'AttributeName': 'timestamp', 'AttributeType': 'S'},
+                    ]
+                }
+                if billing_mode == 'PAY_PER_REQUEST':
+                    kwargs["BillingMode"] = 'PAY_PER_REQUEST'
+                else:
+                    kwargs["ProvisionedThroughput"] = {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5}
+
+                dynamodb.create_table(**kwargs)
+                logger.info(f"Created table: {self.alerts_table_name}")
+            except ClientError as e:
+                if e.response.get('Error', {}).get('Code') != 'ResourceInUseException':
+                    raise
+
+        # 4. sentrix-vehicles table
+        if self.vehicles_table_name not in existing:
+            try:
+                kwargs = {
+                    "TableName": self.vehicles_table_name,
+                    "KeySchema": [
+                        {'AttributeName': 'vehicle_id', 'KeyType': 'HASH'},
+                        {'AttributeName': 'timestamp',  'KeyType': 'RANGE'},
+                    ],
+                    "AttributeDefinitions": [
+                        {'AttributeName': 'vehicle_id', 'AttributeType': 'S'},
+                        {'AttributeName': 'timestamp',  'AttributeType': 'S'},
+                    ]
+                }
+                if billing_mode == 'PAY_PER_REQUEST':
+                    kwargs["BillingMode"] = 'PAY_PER_REQUEST'
+                else:
+                    kwargs["ProvisionedThroughput"] = {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5}
+
+                dynamodb.create_table(**kwargs)
+                logger.info(f"Created table: {self.vehicles_table_name}")
+            except ClientError as e:
+                if e.response.get('Error', {}).get('Code') != 'ResourceInUseException':
+                    raise
+
+        logger.info("All DynamoDB tables verified/created successfully")
+
+    # ------------------------------------------------------------------
+    # Data Operations: Detections
+    # ------------------------------------------------------------------
+
     def save_detection(self, data: Dict[str, Any]) -> str:
         """
-        Save a detection record to the active DynamoDB endpoint.
-
-        Returns the assigned detection_id.
+        Save a detection record to AWS Cloud DynamoDB (or active endpoint).
+        Returns assigned detection_id.
         """
         if 'detection_id' not in data or not data['detection_id']:
             data['detection_id'] = str(uuid.uuid4())
 
         online = self.is_online()
-        data['synced'] = online
+        data['synced'] = "true" if (online and self.database_mode != "local") else "false"
 
-        # Serialise — DynamoDB cannot store Python float NaN or native bool via put_item
         item = self._serialise(data)
 
         try:
@@ -247,12 +379,11 @@ class DynamoDBManager:
             if dynamodb:
                 table = dynamodb.Table(self.detections_table_name)
                 table.put_item(Item=item)
-                logger.debug(f"Saved detection {data['detection_id']} ({'cloud' if online else 'local'})")
+                logger.debug(f"Saved detection {data['detection_id']} to DynamoDB ({'cloud' if online else 'local'})")
             else:
-                raise RuntimeError("No DynamoDB client")
+                raise RuntimeError("No DynamoDB resource available")
         except Exception as e:
             logger.error(f"Error saving detection to DynamoDB: {e}")
-            # Fall back to in-memory buffer
             if len(self._buffer) >= self._buffer_max_size:
                 self._buffer.pop(0)
             self._buffer.append(data.copy())
@@ -260,24 +391,23 @@ class DynamoDBManager:
         return data['detection_id']
 
     def get_recent_detections(self, limit: int = 100) -> List[Dict[str, Any]]:
-        """Return the most recent detection records."""
+        """Return the most recent detection records from the active database."""
         try:
             dynamodb = self._get_active_dynamodb()
             if dynamodb:
                 table = dynamodb.Table(self.detections_table_name)
                 response = table.scan(Limit=limit)
                 items = response.get('Items', [])
-                # Sort newest first
-                items.sort(key=lambda x: x.get('timestamp', ''), reverse=True)
+                items.sort(key=lambda x: str(x.get('timestamp', '')), reverse=True)
                 return items[:limit]
         except Exception as e:
             logger.error(f"Error getting recent detections: {e}")
 
-        # Fallback to buffer
         return list(reversed(self._buffer))[:limit]
 
     def search_detections(self, query: str) -> List[Dict[str, Any]]:
-        """Search detection records by plate number (case-insensitive prefix)."""
+        """Search detection records by plate number (case-insensitive)."""
+        q = query.strip().upper()
         try:
             from boto3.dynamodb.conditions import Key
             dynamodb = self._get_active_dynamodb()
@@ -285,15 +415,20 @@ class DynamoDBManager:
                 table = dynamodb.Table(self.detections_table_name)
                 response = table.query(
                     IndexName='PlateIndex',
-                    KeyConditionExpression=Key('plate_number').eq(query.upper())
+                    KeyConditionExpression=Key('plate_number').eq(q)
                 )
-                return response.get('Items', [])
+                items = response.get('Items', [])
+                if items:
+                    return items
         except Exception as e:
-            logger.error(f"Error searching detections: {e}")
+            logger.error(f"Error searching detections in PlateIndex: {e}")
 
-        # Fallback to buffer
-        q = query.upper()
+        # Fallback to in-memory buffer scan
         return [d for d in self._buffer if str(d.get('plate_number', '')).upper() == q]
+
+    # ------------------------------------------------------------------
+    # Data Operations: Watchlist
+    # ------------------------------------------------------------------
 
     def get_watchlist(self) -> List[Dict[str, Any]]:
         """Return all watchlist entries."""
@@ -308,11 +443,10 @@ class DynamoDBManager:
         return []
 
     def save_watchlist_entry(self, entry: Dict[str, Any]) -> str:
-        """Sanitise and save a watchlist entry. Returns entry_id."""
+        """Sanitize and save a watchlist entry. Returns entry_id."""
         if 'entry_id' not in entry or not entry['entry_id']:
             entry['entry_id'] = str(uuid.uuid4())
 
-        # Sanitise plate
         if 'plate_number' in entry:
             plate = ''.join(c for c in str(entry['plate_number']).upper() if c.isalnum())[:12]
             entry['plate_number'] = plate
@@ -332,7 +466,7 @@ class DynamoDBManager:
         return entry['entry_id']
 
     def delete_watchlist_entry(self, entry_id: str):
-        """Delete a watchlist entry by ID."""
+        """Delete a watchlist entry by entry_id."""
         try:
             dynamodb = self._get_active_dynamodb()
             if dynamodb:
@@ -341,6 +475,10 @@ class DynamoDBManager:
                 logger.info(f"Deleted watchlist entry {entry_id}")
         except Exception as e:
             logger.error(f"Error deleting watchlist entry: {e}")
+
+    # ------------------------------------------------------------------
+    # Data Operations: Alerts
+    # ------------------------------------------------------------------
 
     def save_alert(self, detection_id: str, alert_type: str, message: str) -> str:
         """Create and save an alert record. Returns alert_id."""
@@ -368,104 +506,113 @@ class DynamoDBManager:
 
         return alert_id
 
+    # ------------------------------------------------------------------
+    # Sync to Cloud
+    # ------------------------------------------------------------------
+
     def sync_to_cloud(self) -> Tuple[int, int]:
         """
-        Sync unsynced local records to AWS DynamoDB.
+        Sync unsynced records from local database or in-memory buffer to AWS Cloud DynamoDB.
         Returns (synced_count, failed_count).
         """
-        if not self.is_online():
-            logger.warning("Cannot sync: offline")
+        if not self.is_online() or not self.cloud_dynamodb:
+            logger.warning("Cannot sync: Offline or Cloud DynamoDB not configured")
             return (0, 0)
 
         synced_count = 0
         failed_count = 0
 
-        try:
-            local_db = self.local_dynamodb
-            cloud_db = self.cloud_dynamodb
-            if not local_db or not cloud_db:
-                return (0, 0)
-
-            from boto3.dynamodb.conditions import Attr
-
-            local_table = local_db.Table(self.detections_table_name)
-            cloud_table = cloud_db.Table(self.detections_table_name)
-
-            response = local_table.scan(
-                FilterExpression=Attr('synced').eq(False)
-            )
-            unsynced = response.get('Items', [])
-
-            # Batch in groups of 25 (DynamoDB BatchWrite limit)
-            for i in range(0, len(unsynced), 25):
-                batch = unsynced[i:i + 25]
+        # 1. Sync in-memory buffer
+        if self._buffer:
+            cloud_table = self.cloud_dynamodb.Table(self.detections_table_name)
+            to_remove = []
+            for item in list(self._buffer):
                 try:
-                    with cloud_table.batch_writer() as bw:
-                        for item in batch:
-                            bw.put_item(Item=item)
-
-                    # Mark as synced in local table
-                    for item in batch:
-                        local_table.update_item(
-                            Key={
-                                'detection_id': item['detection_id'],
-                                'timestamp':    item['timestamp'],
-                            },
-                            UpdateExpression='SET synced = :t',
-                            ExpressionAttributeValues={':t': True},
-                        )
-                    synced_count += len(batch)
+                    item['synced'] = 'true'
+                    cloud_table.put_item(Item=self._serialise(item))
+                    synced_count += 1
+                    to_remove.append(item)
                 except Exception as e:
-                    logger.error(f"Batch sync error: {e}")
-                    failed_count += len(batch)
+                    logger.error(f"Failed to sync buffered item: {e}")
+                    failed_count += 1
+            for item in to_remove:
+                if item in self._buffer:
+                    self._buffer.remove(item)
 
-            logger.info(f"Sync complete: {synced_count} synced, {failed_count} failed")
+        # 2. Sync local DynamoDB table if available
+        if self.local_dynamodb:
+            try:
+                from boto3.dynamodb.conditions import Attr
+                local_table = self.local_dynamodb.Table(self.detections_table_name)
+                cloud_table = self.cloud_dynamodb.Table(self.detections_table_name)
 
-        except Exception as e:
-            logger.error(f"sync_to_cloud error: {e}")
-            failed_count += 1
+                response = local_table.scan(
+                    FilterExpression=Attr('synced').eq('false')
+                )
+                unsynced = response.get('Items', [])
 
+                for i in range(0, len(unsynced), 25):
+                    batch = unsynced[i:i + 25]
+                    try:
+                        with cloud_table.batch_writer() as bw:
+                            for item in batch:
+                                item_copy = dict(item)
+                                item_copy['synced'] = 'true'
+                                bw.put_item(Item=self._serialise(item_copy))
+
+                        for item in batch:
+                            local_table.update_item(
+                                Key={'detection_id': item['detection_id'], 'timestamp': item['timestamp']},
+                                UpdateExpression='SET synced = :t',
+                                ExpressionAttributeValues={':t': 'true'}
+                            )
+                        synced_count += len(batch)
+                    except Exception as e:
+                        logger.error(f"Batch sync error: {e}")
+                        failed_count += len(batch)
+
+            except Exception as e:
+                logger.debug(f"Local table sync skipped/errored: {e}")
+
+        logger.info(f"Sync complete: {synced_count} records synced, {failed_count} failed")
         return (synced_count, failed_count)
-    
+
+    # ------------------------------------------------------------------
+    # Export CSV
+    # ------------------------------------------------------------------
+
     def export_csv(self, file_path: str) -> bool:
-        """Export all detection records to CSV. Returns True on success."""
+        """Export detection records to CSV."""
         try:
             detections = self.get_recent_detections(limit=10000)
-
             if not detections:
-                logger.warning("No detections to export")
                 return False
 
             with open(file_path, 'w', newline='', encoding='utf-8') as csvfile:
                 fieldnames = ['timestamp', 'detection_id', 'plate_number', 'vehicle_type',
-                              'color', 'make', 'model', 'confidence', 'camera_source']
+                              'color', 'make', 'model', 'vehicle_confidence', 'plate_confidence',
+                              'camera_source', 'synced']
                 writer = csv.DictWriter(csvfile, fieldnames=fieldnames, extrasaction='ignore')
                 writer.writeheader()
                 for detection in detections:
                     writer.writerow(detection)
-
-            logger.info(f"Exported {len(detections)} detections to {file_path}")
             return True
-
         except Exception as e:
             logger.error(f"Error exporting CSV: {e}")
             return False
 
     # ------------------------------------------------------------------
-    # Serialisation helper
+    # Serialization Helper
     # ------------------------------------------------------------------
 
     @staticmethod
     def _serialise(data: dict) -> dict:
         """
-        Convert a dict to a DynamoDB-safe form.
+        Convert python dictionary to DynamoDB-safe format:
         - Strips None values
-        - Converts float NaN/Inf to None (then stripped)
-        - Converts float to Decimal for DynamoDB compatibility
+        - Converts float NaN/Inf to None
+        - Converts floats to Decimal for DynamoDB compliance
         """
-        import math
-        from decimal import Decimal
-
         def _clean(v):
             if v is None:
                 return None

@@ -2,7 +2,7 @@
 Plate Recognizer API Client
 
 Free tier: 2,500 calls/month at https://platerecognizer.com
-Sign up → get API token → add to settings or environment variable.
+Sign up -> get API token -> add to settings or environment variable.
 
 Set your token via:
   - Environment variable: PLATE_RECOGNIZER_TOKEN=your_token

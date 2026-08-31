@@ -2,9 +2,9 @@
 Capture Thread
 
 Handles continuous frame capture from:
-  - Webcam (integer index) — uses DirectShow backend on Windows (fixes Iriun)
-  - RTSP streams (URL string) — reconnects up to 3 times on drop
-  - Video files (file path string) — loops at end of file, no reconnect logic
+  - Webcam (integer index) -- uses DirectShow backend on Windows (fixes Iriun)
+  - RTSP streams (URL string) -- reconnects up to 3 times on drop
+  - Video files (file path string) -- loops at end of file, no reconnect logic
 """
 
 import logging
@@ -99,46 +99,41 @@ class CaptureThread(QThread):
 
         logger.info(f"Capture started: {self.source}")
 
+        target_delay = 1.0 / max(1, self.fps_limit) if self.fps_limit > 0 else 0.033
+
         while not self._stop_event.is_set() and self._is_running:
             try:
-                # Performance: Frame timing control
-                current_time = time.time()
-                
-                # Skip frames if we're running too fast (performance optimization)
-                if (self.target_frame_time > 0 and 
-                    current_time - self._last_frame_time < self.target_frame_time):
-                    time.sleep(0.001)  # Small sleep to prevent busy waiting
-                    continue
+                frame_start = time.perf_counter()
 
                 success = self._capture_frame()
                 if not success:
                     if self._is_file:
-                        # EOF — loop or stop
+                        # EOF -- loop or stop
                         if self.loop_video and not self._stop_event.is_set():
-                            logger.debug("Video EOF — looping")
+                            logger.debug("Video EOF -- looping")
                             self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                             continue
                         else:
                             logger.info("Video file finished")
                             break
                     else:
-                        # Live source failure → reconnect
+                        # Live source failure -> reconnect
                         if not self._handle_capture_failure():
                             break
                 else:
-                    self._last_frame_time = current_time
+                    self._total_frames_read += 1
+                    self._last_frame_time = time.time()
 
-                # Adaptive sleep based on performance
-                if self.frame_delay > 0:
-                    elapsed_processing = time.time() - current_time
-                    sleep_time = max(0, self.frame_delay - elapsed_processing)
-                    if sleep_time > 0:
-                        time.sleep(sleep_time)
+                # Maintain clean 30 FPS playback without double-sleeping
+                elapsed = time.perf_counter() - frame_start
+                sleep_time = target_delay - elapsed
+                if sleep_time > 0.001:
+                    time.sleep(sleep_time)
 
             except Exception as e:
                 logger.error(f"Capture loop error: {e}")
                 self.error_occurred.emit(f"Capture error: {e}")
-                time.sleep(0.1)
+                time.sleep(0.05)
 
         self._cleanup()
         self._is_running = False
@@ -149,7 +144,7 @@ class CaptureThread(QThread):
     # ------------------------------------------------------------------
 
     def stop(self):
-        logger.info("Stopping CaptureThread…")
+        logger.info("Stopping CaptureThread...")
         self._stop_event.set()
         self._is_running = False
         if self.isRunning():
@@ -282,8 +277,8 @@ class CaptureThread(QThread):
     # ------------------------------------------------------------------
 
     def _handle_capture_failure(self) -> bool:
-        logger.warning("Live source lost — attempting reconnect…")
-        self.error_occurred.emit("Camera lost — retrying…")
+        logger.warning("Live source lost -- attempting reconnect...")
+        self.error_occurred.emit("Camera lost -- retrying...")
 
         for attempt in range(1, self._max_reconnect_attempts + 1):
             if self._stop_event.is_set():

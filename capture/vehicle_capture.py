@@ -52,6 +52,10 @@ class VehicleCaptureSystem:
         self.vehicle_trackers: Dict[str, VehicleTracker] = {}
         self.frame_count = 0
         
+        # Asynchronous Disk I/O executor to prevent thread freezing
+        from concurrent.futures import ThreadPoolExecutor
+        self._io_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="SentrixCaptureIO")
+        
         # AWS Cloud Processing
         self.enable_aws_processing = enable_aws_processing and AWS_AVAILABLE
         self.aws_processor = None
@@ -81,13 +85,13 @@ class VehicleCaptureSystem:
         os.makedirs(os.path.join(self.capture_dir, "all_vehicles"), exist_ok=True)  # New: all vehicles
         
         logger.info(f"LOCAL vehicle capture initialized: {self.capture_dir}")
-        print(f"🔵 ALL VEHICLES will be captured locally to: {self.capture_dir}")
-        print(f"🔵 Capture Mode: EVERY VEHICLE (plate detection not required)")
+        print(f"[CAPTURED] ALL VEHICLES will be captured locally to: {self.capture_dir}")
+        print(f"[CAPTURED] Capture Mode: EVERY VEHICLE (plate detection not required)")
         
         if self.enable_aws_processing:
-            print(f"☁️ AWS Cloud Processing: ENABLED (enhanced vehicle analysis)")
+            print(f"   AWS Cloud Processing: ENABLED (enhanced vehicle analysis)")
         else:
-            print(f"💾 AWS Cloud Processing: DISABLED (local-only mode)")
+            print(f"  AWS Cloud Processing: DISABLED (local-only mode)")
     
     def process_detections(self, frame: np.ndarray, detections: List[Dict]) -> List[str]:
         """
@@ -307,63 +311,70 @@ class VehicleCaptureSystem:
             # Optimize image quality vs file size
             encode_params = [cv2.IMWRITE_JPEG_QUALITY, 85]  # Good quality, reasonable size
             
-            # Save image to both locations
-            success1 = cv2.imwrite(main_filepath, vehicle_image, encode_params)
-            success2 = cv2.imwrite(categorized_filepath, vehicle_image, encode_params)
-            
-            if not (success1 and success2):
-                logger.error(f"Failed to save image locally")
-                return None
-            
-            # Save optimized metadata
-            main_metadata_path = main_filepath.replace('.jpg', '_info.json')
-            categorized_metadata_path = categorized_filepath.replace('.jpg', '_info.json')
-            
-            self._save_metadata_json(main_metadata_path, detection, tracker, main_filepath)
-            self._save_metadata_json(categorized_metadata_path, detection, tracker, categorized_filepath)
-            
-            # Log successful local save
-            file_size = os.path.getsize(main_filepath) / 1024  # KB
-            plate_info = f"[{plate_number}]" if plate_number else "[NO PLATE]"
-            logger.info(f"📸 {base_filename} {plate_info} ({file_size:.1f} KB)")
-            
-            # AWS Cloud Processing (if enabled)
-            if self.enable_aws_processing and self.aws_processor:
+            # Dispatch disk write and metadata saving to background I/O executor
+            def _async_save(v_img, det_copy, trk_id, frame_num, main_fp, cat_fp, enable_aws, aws_proc):
                 try:
-                    # Prepare metadata for AWS processing
-                    aws_metadata = {
-                        'vehicle_id': tracker.vehicle_id,
-                        'plate_number': plate_number,
-                        'plate_confidence': detection.get('plate_confidence', 0),
-                        'ocr_method': detection.get('ocr_method', 'unknown'),
-                        'vehicle_type': detection.get('vehicle_type', 'vehicle'),
-                        'vehicle_confidence': detection.get('vehicle_confidence', 0),
-                        'color': detection.get('color'),
-                        'make': detection.get('make'),
-                        'model': detection.get('model'),
-                        'bbox': detection.get('bbox', []),
-                        'capture_time': datetime.now().isoformat(),
-                        'frame_number': self.frame_count,
-                        'tracking_duration': self.frame_count - tracker.first_seen_frame
-                    }
+                    encode_params = [cv2.IMWRITE_JPEG_QUALITY, 85]
+                    cv2.imwrite(main_fp, v_img, encode_params)
+                    cv2.imwrite(cat_fp, v_img, encode_params)
                     
-                    # Process with AWS (async/background)
-                    enhanced_metadata = self.aws_processor.process_captured_image(
-                        main_filepath, 
-                        aws_metadata
-                    )
-                    
-                    if enhanced_metadata:
-                        # Save enhanced metadata as JSON
-                        enhanced_metadata_path = main_filepath.replace('.jpg', '_aws_enhanced.json')
-                        import json
-                        with open(enhanced_metadata_path, 'w', encoding='utf-8') as f:
-                            json.dump(enhanced_metadata, f, indent=2, default=str)
-                        
-                        logger.info(f"☁️ AWS Enhanced: {os.path.basename(main_filepath)}")
-                    
-                except Exception as e:
-                    logger.warning(f"AWS processing failed for {os.path.basename(main_filepath)}: {e}")
+                    main_meta_fp = main_fp.replace('.jpg', '_info.json')
+                    cat_meta_fp = cat_fp.replace('.jpg', '_info.json')
+                    self._save_metadata_json(main_meta_fp, det_copy, tracker, main_fp)
+                    self._save_metadata_json(cat_meta_fp, det_copy, tracker, cat_fp)
+
+                    if enable_aws and aws_proc:
+                        try:
+                            aws_meta = {
+                                'vehicle_id': trk_id,
+                                'plate_number': det_copy.get('plate_number', ''),
+                                'plate_confidence': det_copy.get('plate_confidence', 0),
+                                'ocr_method': det_copy.get('ocr_method', 'unknown'),
+                                'vehicle_type': det_copy.get('vehicle_type', 'vehicle'),
+                                'vehicle_confidence': det_copy.get('vehicle_confidence', 0),
+                                'color': det_copy.get('color'),
+                                'make': det_copy.get('make'),
+                                'model': det_copy.get('model'),
+                                'bbox': det_copy.get('bbox', []),
+                                'capture_time': datetime.now().isoformat(),
+                                'frame_number': frame_num
+                            }
+                            enh = aws_proc.process_captured_image(main_fp, aws_meta)
+                            if enh:
+                                enh_fp = main_fp.replace('.jpg', '_aws_enhanced.json')
+                                import json
+                                with open(enh_fp, 'w', encoding='utf-8') as f:
+                                    json.dump(enh, f, indent=2, default=str)
+                        except Exception as e:
+                            logger.warning(f"AWS processing failed for {os.path.basename(main_fp)}: {e}")
+                except Exception as err:
+                    logger.error(f"Async capture save error: {err}")
+
+            if hasattr(self, '_io_executor') and self._io_executor:
+                self._io_executor.submit(
+                    _async_save,
+                    vehicle_image.copy(),
+                    detection.copy(),
+                    tracker.vehicle_id,
+                    self.frame_count,
+                    main_filepath,
+                    categorized_filepath,
+                    self.enable_aws_processing,
+                    self.aws_processor
+                )
+            else:
+                _async_save(
+                    vehicle_image,
+                    detection,
+                    tracker.vehicle_id,
+                    self.frame_count,
+                    main_filepath,
+                    categorized_filepath,
+                    self.enable_aws_processing,
+                    self.aws_processor
+                )
+
+            return main_filepath
             
             # AWS Cloud Processing (if enabled)
             if self.enable_aws_processing and self.aws_processor:
@@ -398,7 +409,7 @@ class VehicleCaptureSystem:
                         with open(enhanced_metadata_path, 'w', encoding='utf-8') as f:
                             json.dump(enhanced_metadata, f, indent=2, default=str)
                         
-                        logger.info(f"☁️ AWS Enhanced: {filename} (Rekognition analysis complete)")
+                        logger.info(f"   AWS Enhanced: {filename} (Rekognition analysis complete)")
                         
                         # Extract AWS insights for logging
                         aws_colors = enhanced_metadata.get('aws_rekognition', {}).get('vehicle_details', {}).get('detected_colors', [])
@@ -409,7 +420,7 @@ class VehicleCaptureSystem:
                             logger.info(f"  AWS Color: {best_color['color']} ({best_color['confidence']:.1f}%)")
                         
                         if aws_faces > 0:
-                            logger.warning(f"  ⚠️ Privacy: {aws_faces} faces detected")
+                            logger.warning(f"  [WARN]  Privacy: {aws_faces} faces detected")
                     
                 except Exception as e:
                     logger.warning(f"AWS processing failed for {filename}: {e}")
@@ -473,19 +484,19 @@ class VehicleCaptureSystem:
                 f.write(f"Frame Number: {self.frame_count}\n")
                 f.write(f"Tracking Duration: {self.frame_count - tracker.first_seen_frame} frames\n")
                 f.write(f"\nVEHICLE DETECTION:\n")
-                f.write(f"├─ License Plate: {detection.get('plate_number', 'Not Detected')}\n")
-                f.write(f"├─ Plate Confidence: {detection.get('plate_confidence', 0):.1%}\n")
-                f.write(f"├─ OCR Method: {detection.get('ocr_method', 'N/A')}\n")
-                f.write(f"├─ Vehicle Type: {detection.get('vehicle_type', 'Unknown')}\n")
-                f.write(f"├─ Vehicle Confidence: {detection.get('vehicle_confidence', 0):.1%}\n")
-                f.write(f"├─ Color: {detection.get('color', 'Unknown')}\n")
-                f.write(f"├─ Make: {detection.get('make', 'Unknown')}\n")
-                f.write(f"├─ Model: {detection.get('model', 'Unknown')}\n")
-                f.write(f"└─ Bounding Box: {detection.get('bbox', [])}\n")
+                f.write(f"   License Plate: {detection.get('plate_number', 'Not Detected')}\n")
+                f.write(f"   Plate Confidence: {detection.get('plate_confidence', 0):.1%}\n")
+                f.write(f"   OCR Method: {detection.get('ocr_method', 'N/A')}\n")
+                f.write(f"   Vehicle Type: {detection.get('vehicle_type', 'Unknown')}\n")
+                f.write(f"   Vehicle Confidence: {detection.get('vehicle_confidence', 0):.1%}\n")
+                f.write(f"   Color: {detection.get('color', 'Unknown')}\n")
+                f.write(f"   Make: {detection.get('make', 'Unknown')}\n")
+                f.write(f"   Model: {detection.get('model', 'Unknown')}\n")
+                f.write(f"   Bounding Box: {detection.get('bbox', [])}\n")
                 f.write(f"\nSTORAGE INFO:\n")
-                f.write(f"├─ Storage Type: LOCAL (No Cloud Upload)\n")
-                f.write(f"├─ Directory: {os.path.dirname(image_path)}\n")
-                f.write(f"└─ File Size: {os.path.getsize(image_path) / 1024:.1f} KB\n")
+                f.write(f"   Storage Type: LOCAL (No Cloud Upload)\n")
+                f.write(f"   Directory: {os.path.dirname(image_path)}\n")
+                f.write(f"   File Size: {os.path.getsize(image_path) / 1024:.1f} KB\n")
                 
         except Exception as e:
             logger.warning(f"Error saving local metadata: {e}")
