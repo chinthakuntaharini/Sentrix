@@ -30,7 +30,7 @@ try:
     from capture.vehicle_capture import VehicleCaptureSystem
     AWS_AVAILABLE = True
 except ImportError as e:
-    print(f"❌ AWS modules not available: {e}")
+    print(f"[ERR] AWS modules not available: {e}")
     print("Please ensure boto3 is installed: pip install boto3")
     AWS_AVAILABLE = False
 
@@ -71,59 +71,59 @@ class VehicleImageProcessor:
     
     def reprocess_all_images(self) -> Dict:
         """Reprocess all existing vehicle images."""
-        print("🔍 Finding capture directories...")
+        print(" Finding capture directories...")
         
         directories = self.find_capture_directories()
         
         if not directories:
-            print("❌ No vehicle capture directories found")
+            print("[ERR] No vehicle capture directories found")
             return {'error': 'No directories found'}
         
-        print(f"📁 Found {len(directories)} capture directories:")
+        print(f"  Found {len(directories)} capture directories:")
         for directory in directories:
-            print(f"   • {directory}")
+            print(f"   * {directory}")
         
         # Process each directory
         total_stats = {'processed': 0, 'failed': 0, 'skipped': 0}
         
         for directory in directories:
-            print(f"\n🔄 Processing: {directory}")
+            print(f"\n Processing: {directory}")
             
             try:
                 stats = self.aws_processor.reprocess_existing_images(directory)
                 
-                print(f"   ✅ Processed: {stats['processed']}")
-                print(f"   ❌ Failed: {stats['failed']}")
-                print(f"   ⏭️ Skipped: {stats['skipped']}")
+                print(f"   [OK] Processed: {stats['processed']}")
+                print(f"   [ERR] Failed: {stats['failed']}")
+                print(f"      Skipped: {stats['skipped']}")
                 
                 total_stats['processed'] += stats['processed']
                 total_stats['failed'] += stats['failed']
                 total_stats['skipped'] += stats['skipped']
                 
             except Exception as e:
-                print(f"   ❌ Error processing {directory}: {e}")
+                print(f"   [ERR] Error processing {directory}: {e}")
                 total_stats['failed'] += 1
         
-        print(f"\n📊 Total Results:")
-        print(f"   ✅ Processed: {total_stats['processed']}")
-        print(f"   ❌ Failed: {total_stats['failed']}")
-        print(f"   ⏭️ Skipped: {total_stats['skipped']}")
+        print(f"\n Total Results:")
+        print(f"   [OK] Processed: {total_stats['processed']}")
+        print(f"   [ERR] Failed: {total_stats['failed']}")
+        print(f"      Skipped: {total_stats['skipped']}")
         
         return total_stats
     
     def query_vehicles_by_date(self, date: str) -> List[Dict]:
         """Query vehicles by date from DynamoDB."""
-        print(f"🔍 Querying vehicles for date: {date}")
+        print(f" Querying vehicles for date: {date}")
         
         vehicles = self.aws_processor.query_vehicles_by_date(date)
         
-        print(f"📋 Found {len(vehicles)} vehicles on {date}")
+        print(f" Found {len(vehicles)} vehicles on {date}")
         
         return vehicles
     
     def generate_report(self, output_path: str = None) -> Dict:
         """Generate a comprehensive report of analyzed vehicles."""
-        print("📊 Generating vehicle analysis report...")
+        print(" Generating vehicle analysis report...")
         
         # Query vehicles for the last 7 days
         report = {
@@ -169,7 +169,7 @@ class VehicleImageProcessor:
         if output_path:
             with open(output_path, 'w', encoding='utf-8') as f:
                 json.dump(report, f, indent=2, default=str)
-            print(f"💾 Report saved to: {output_path}")
+            print(f"  Report saved to: {output_path}")
         
         return report
     
@@ -225,30 +225,30 @@ class VehicleImageProcessor:
     
     def print_report_summary(self, report: Dict):
         """Print a human-readable report summary."""
-        print(f"\n📈 Vehicle Analysis Report")
+        print(f"\n  Vehicle Analysis Report")
         print(f"=" * 50)
         print(f"Generated: {report['generated_at']}")
         print(f"AWS Region: {report['processor_stats']['aws_region']}")
         print(f"S3 Bucket: {report['processor_stats']['s3_bucket']}")
         print(f"DynamoDB Table: {report['processor_stats']['dynamodb_table']}")
         
-        print(f"\n📊 Summary Statistics (Last 7 Days)")
+        print(f"\n Summary Statistics (Last 7 Days)")
         print(f"Total Vehicles: {report['total_vehicles']}")
         print(f"With Plates: {report['vehicles_with_plates']}")
         print(f"Without Plates: {report['vehicles_without_plates']}")
         print(f"Privacy Alerts: {report['privacy_alerts']}")
         
         if report['top_colors']:
-            print(f"\n🎨 Top Colors:")
+            print(f"\n Top Colors:")
             for color, count in report['top_colors'].items():
                 print(f"   {color}: {count}")
         
         if report['top_vehicle_types']:
-            print(f"\n🚗 Top Vehicle Types:")
+            print(f"\n Top Vehicle Types:")
             for vtype, count in report['top_vehicle_types'].items():
                 print(f"   {vtype}: {count}")
         
-        print(f"\n📅 Daily Breakdown:")
+        print(f"\n  Daily Breakdown:")
         for date, summary in report['daily_summaries'].items():
             print(f"   {date}: {summary['total_vehicles']} vehicles "
                   f"({summary['with_plates']} with plates)")
@@ -290,7 +290,7 @@ Examples:
         return
     
     if not AWS_AVAILABLE:
-        print("❌ AWS modules not available. Please install: pip install boto3")
+        print("[ERR] AWS modules not available. Please install: pip install boto3")
         return
     
     try:
@@ -305,7 +305,7 @@ Examples:
             if args.output:
                 with open(args.output, 'w', encoding='utf-8') as f:
                     json.dump(vehicles, f, indent=2, default=str)
-                print(f"💾 Results saved to: {args.output}")
+                print(f"  Results saved to: {args.output}")
             else:
                 # Print summary
                 for i, vehicle in enumerate(vehicles, 1):
@@ -320,7 +320,7 @@ Examples:
                 processor.print_report_summary(report)
     
     except RuntimeError as e:
-        print(f"❌ {e}")
+        print(f"[ERR] {e}")
         if "AWS credentials" in str(e):
             print("\nTo configure AWS credentials:")
             print("1. Install AWS CLI: pip install awscli")
@@ -329,10 +329,10 @@ Examples:
             print("   export AWS_ACCESS_KEY_ID=your_key")
             print("   export AWS_SECRET_ACCESS_KEY=your_secret")
     except KeyboardInterrupt:
-        print("\n⏹️ Operation cancelled")
+        print("\n   Operation cancelled")
     except Exception as e:
         logger.error(f"Error: {e}")
-        print(f"❌ Error: {e}")
+        print(f"[ERR] Error: {e}")
 
 
 if __name__ == "__main__":

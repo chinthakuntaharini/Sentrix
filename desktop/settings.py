@@ -2,7 +2,7 @@
 Application Settings Management
 
 Handles loading, saving, and validation of application configuration.
-Settings are persisted to ~/.Sentrix/settings.json.
+Settings are persisted to ~/.Sentrix/settings.json, with optional .env overrides.
 """
 
 import json
@@ -13,7 +13,20 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-class AppSettings(TypedDict):
+# Try loading .env if dotenv is installed
+try:
+    from dotenv import load_dotenv
+    # Load .env from project root or current directory
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if env_path.exists():
+        load_dotenv(dotenv_path=env_path)
+    else:
+        load_dotenv()
+except ImportError:
+    pass
+
+
+class AppSettings(TypedDict, total=False):
     """Application settings schema."""
     # Camera configuration
     camera_source: str  # "0" | "rtsp://..." | "/path/to/video.mp4"
@@ -28,12 +41,28 @@ class AppSettings(TypedDict):
     overlay_mode: str  # "boxes" | "minimal" | "off"
     
     # Database configuration
+    database_mode: str  # "cloud" | "auto" | "local"
     dynamodb_local_port: int
     aws_region: str
+    aws_access_key_id: str
+    aws_secret_access_key: str
+    aws_session_token: str
     
-    # Authentication configuration
+    # DynamoDB Tables & S3 Storage
+    aws_dynamodb_detections_table: str
+    aws_dynamodb_watchlist_table: str
+    aws_dynamodb_alerts_table: str
+    aws_dynamodb_vehicles_table: str
+    aws_s3_bucket: str
+    
+    # AWS Vehicle Processing
+    aws_vehicle_processing_enabled: bool
+    aws_vehicle_processing_region: str
+    
+    # AWS Cognito Authentication configuration
     cognito_user_pool_id: str
     cognito_client_id: str
+    cognito_client_secret: str
     
     # Sync configuration
     sync_interval_seconds: int
@@ -47,9 +76,10 @@ class AppSettings(TypedDict):
     huggingface_ocr_enabled: bool   # Enable Hugging Face OCR
     paddle_ocr_enabled: bool        # Enable PaddleOCR
 
+
 # Default settings
 DEFAULT_SETTINGS: AppSettings = {
-    "camera_source": "3",
+    "camera_source": "0",
     "resolution": (1280, 720),
     "fps_limit": 30,
     "confidence_threshold": 0.5,
@@ -57,25 +87,63 @@ DEFAULT_SETTINGS: AppSettings = {
     "color_detection_enabled": True,
     "make_model_enabled": True,
     "overlay_mode": "boxes",
+    
+    # Database defaults
+    "database_mode": "cloud",  # Direct AWS Cloud Database by default
     "dynamodb_local_port": 8000,
-    "aws_region": "us-east-1",
-    "cognito_user_pool_id": "",
-    "cognito_client_id": "",
+    "aws_region": os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1")),
+    "aws_access_key_id": os.environ.get("AWS_ACCESS_KEY_ID", ""),
+    "aws_secret_access_key": os.environ.get("AWS_SECRET_ACCESS_KEY", ""),
+    "aws_session_token": os.environ.get("AWS_SESSION_TOKEN", ""),
+    
+    # DynamoDB Cloud Tables & S3
+    "aws_dynamodb_detections_table": os.environ.get("DYNAMODB_DETECTIONS_TABLE", "Sentrix-detections"),
+    "aws_dynamodb_watchlist_table": os.environ.get("DYNAMODB_WATCHLIST_TABLE", "Sentrix-watchlist"),
+    "aws_dynamodb_alerts_table": os.environ.get("DYNAMODB_ALERTS_TABLE", "Sentrix-alerts"),
+    "aws_dynamodb_vehicles_table": os.environ.get("DYNAMODB_VEHICLES_TABLE", "sentrix-vehicles"),
+    "aws_s3_bucket": os.environ.get("AWS_S3_BUCKET", "sentrix-vehicle-captures"),
+    
+    # AWS Vehicle Processing
+    "aws_vehicle_processing_enabled": True,
+    "aws_vehicle_processing_region": os.environ.get("AWS_REGION", "us-east-1"),
+    
+    # AWS Cognito
+    "cognito_user_pool_id": os.environ.get("COGNITO_USER_POOL_ID", ""),
+    "cognito_client_id": os.environ.get("COGNITO_CLIENT_ID", ""),
+    "cognito_client_secret": os.environ.get("COGNITO_CLIENT_SECRET", ""),
+    
     "sync_interval_seconds": 60,
     "google_vision_credentials": "",
-    "google_vision_api_key": "",
-    "azure_vision_api_key": "",
-    "azure_vision_endpoint": "",
-    "ocrspace_api_key": "",
+    "google_vision_api_key": os.environ.get("GOOGLE_VISION_API_KEY", ""),
+    "azure_vision_api_key": os.environ.get("AZURE_VISION_API_KEY", ""),
+    "azure_vision_endpoint": os.environ.get("AZURE_VISION_ENDPOINT", ""),
+    "ocrspace_api_key": os.environ.get("OCRSPACE_API_KEY", ""),
     "huggingface_ocr_enabled": True,
     "paddle_ocr_enabled": True,
 }
 
+
 def get_settings_path() -> Path:
     """Get the path to the settings file."""
-    settings_dir = Path.home() / ".Sentrix"
-    settings_dir.mkdir(exist_ok=True)
+    if os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        settings_dir = Path("/tmp/.Sentrix")
+    else:
+        try:
+            settings_dir = Path.home() / ".Sentrix"
+        except Exception:
+            settings_dir = Path("/tmp/.Sentrix")
+            
+    try:
+        settings_dir.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        settings_dir = Path("/tmp/.Sentrix")
+        try:
+            settings_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+
     return settings_dir / "settings.json"
+
 
 def load_settings() -> AppSettings:
     """
@@ -111,21 +179,35 @@ def load_settings() -> AppSettings:
                     settings[key] = max(1024, min(65535, int(value)))
                 elif key == "sync_interval_seconds":
                     settings[key] = max(10, int(value))
-                elif key in ["ocr_enabled", "color_detection_enabled", "make_model_enabled"]:
+                elif key in ["ocr_enabled", "color_detection_enabled", "make_model_enabled", 
+                             "huggingface_ocr_enabled", "paddle_ocr_enabled", "aws_vehicle_processing_enabled"]:
                     settings[key] = bool(value)
                 elif key == "overlay_mode" and value in ["boxes", "minimal", "off"]:
+                    settings[key] = value
+                elif key == "database_mode" and value in ["cloud", "auto", "local"]:
                     settings[key] = value
                 else:
                     settings[key] = value
             else:
-                logger.warning(f"Unknown setting key ignored: {key}")
+                settings[key] = value
         
+        # If env variables exist and settings are empty, pull from env
+        if not settings.get("aws_access_key_id") and os.environ.get("AWS_ACCESS_KEY_ID"):
+            settings["aws_access_key_id"] = os.environ.get("AWS_ACCESS_KEY_ID", "")
+        if not settings.get("aws_secret_access_key") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
+            settings["aws_secret_access_key"] = os.environ.get("AWS_SECRET_ACCESS_KEY", "")
+        if not settings.get("cognito_user_pool_id") and os.environ.get("COGNITO_USER_POOL_ID"):
+            settings["cognito_user_pool_id"] = os.environ.get("COGNITO_USER_POOL_ID", "")
+        if not settings.get("cognito_client_id") and os.environ.get("COGNITO_CLIENT_ID"):
+            settings["cognito_client_id"] = os.environ.get("COGNITO_CLIENT_ID", "")
+
         logger.info(f"Settings loaded from {settings_path}")
         return settings
         
     except (json.JSONDecodeError, IOError, ValueError) as e:
         logger.error(f"Error loading settings: {e}, using defaults")
         return DEFAULT_SETTINGS.copy()
+
 
 def save_settings(settings: AppSettings) -> bool:
     """
@@ -160,9 +242,10 @@ def save_settings(settings: AppSettings) -> bool:
         if temp_path.exists():
             try:
                 temp_path.unlink()
-            except:
+            except Exception:
                 pass
         return False
+
 
 def _validate_settings(settings: AppSettings) -> Dict[str, Any]:
     """Validate and sanitize settings before saving."""
@@ -185,17 +268,28 @@ def _validate_settings(settings: AppSettings) -> Dict[str, Any]:
             validated[key] = max(1024, min(65535, int(value)))
         elif key == "sync_interval_seconds":
             validated[key] = max(10, int(value))
-        elif key in ["ocr_enabled", "color_detection_enabled", "make_model_enabled"]:
+        elif key in ["ocr_enabled", "color_detection_enabled", "make_model_enabled",
+                     "huggingface_ocr_enabled", "paddle_ocr_enabled", "aws_vehicle_processing_enabled"]:
             validated[key] = bool(value)
         elif key == "overlay_mode":
             validated[key] = value if value in ["boxes", "minimal", "off"] else default_value
-        elif key in ["cognito_user_pool_id", "cognito_client_id"]:
-            # Sanitize sensitive fields
-            validated[key] = str(value).strip()
+        elif key == "database_mode":
+            validated[key] = value if value in ["cloud", "auto", "local"] else "cloud"
+        elif key in ["cognito_user_pool_id", "cognito_client_id", "cognito_client_secret",
+                     "aws_access_key_id", "aws_secret_access_key", "aws_session_token",
+                     "aws_region", "aws_s3_bucket", "aws_dynamodb_detections_table",
+                     "aws_dynamodb_watchlist_table", "aws_dynamodb_alerts_table", "aws_dynamodb_vehicles_table"]:
+            validated[key] = str(value).strip() if value is not None else ""
         else:
             validated[key] = value
+            
+    # Preserve any other non-default keys
+    for k, v in settings.items():
+        if k not in validated:
+            validated[k] = v
     
     return validated
+
 
 def get_logs_directory() -> Path:
     """Get the logs directory, creating it if necessary."""

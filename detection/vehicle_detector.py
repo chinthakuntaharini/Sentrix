@@ -82,7 +82,7 @@ class VehicleDetector:
     
     def detect_vehicles(self, frame: np.ndarray) -> List[Tuple[int, int, int, int, float, str]]:
         """
-        Detect vehicles in frame
+        Detect vehicles in frame with fast filtered inference.
         
         Args:
             frame: Input image as numpy array
@@ -90,30 +90,37 @@ class VehicleDetector:
         Returns:
             List of detections as (x1, y1, x2, y2, confidence, vehicle_type)
         """
+        if frame is None or frame.size == 0:
+            return []
+
         try:
-            # Run inference
-            results = self.model(frame, device=self.device, verbose=False)
+            # Run inference with hardware acceleration, imgsz=480 for 2x speedup on CPU, and class filtering
+            target_conf = min(0.30, float(self.confidence_threshold))
+            with torch.inference_mode():
+                results = self.model(
+                    frame,
+                    conf=target_conf,
+                    iou=0.45,
+                    imgsz=480,
+                    classes=list(self.VEHICLE_CLASSES.keys()),
+                    device=self.device,
+                    verbose=False
+                )
             
             detections = []
-            
             for result in results:
                 boxes = result.boxes
-                if boxes is not None:
-                    for box in boxes:
-                        # Extract box data
-                        x1, y1, x2, y2 = box.xyxy[0].cpu().numpy()
-                        confidence = box.conf[0].cpu().numpy()
-                        class_id = int(box.cls[0].cpu().numpy())
-                        
-                        # Filter for vehicles only and confidence threshold
-                        if (class_id in self.VEHICLE_CLASSES and 
-                            confidence >= self.confidence_threshold):
-                            
-                            vehicle_type = self.VEHICLE_CLASSES[class_id]
-                            
+                if boxes is not None and len(boxes) > 0:
+                    xyxy = boxes.xyxy.cpu().numpy()
+                    confs = boxes.conf.cpu().numpy()
+                    clss = boxes.cls.cpu().numpy().astype(int)
+
+                    for (x1, y1, x2, y2), conf, cls_id in zip(xyxy, confs, clss):
+                        if cls_id in self.VEHICLE_CLASSES and conf >= target_conf:
+                            vehicle_type = self.VEHICLE_CLASSES[cls_id]
                             detections.append((
                                 int(x1), int(y1), int(x2), int(y2),
-                                float(confidence), vehicle_type
+                                float(conf), vehicle_type
                             ))
             
             return detections
