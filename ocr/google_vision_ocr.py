@@ -3,9 +3,9 @@ Google Cloud Vision OCR for Licence Plate Recognition
 
 Setup (one-time):
   1. Go to https://console.cloud.google.com
-  2. Create a project → enable "Cloud Vision API"
-  3. Create a Service Account → download the JSON key file
-  4. In Sentrix Settings → Detection tab → paste the path to that JSON file
+  2. Create a project -> enable "Cloud Vision API"
+  3. Create a Service Account -> download the JSON key file
+  4. In Sentrix Settings -> Detection tab -> paste the path to that JSON file
      (or set env var GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json)
 
 Free tier: 1,000 text-detection calls/month forever (no credit card needed for free tier).
@@ -21,7 +21,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-# Indian plate patterns — used to pick the best candidate from Vision results
+# Indian plate patterns -- used to pick the best candidate from Vision results
 _PLATE_PATTERNS = [
     re.compile(r'^[A-Z]{2}[0-9]{1,2}[A-Z]{1,3}[0-9]{1,4}$'),   # MH12AB1234
     re.compile(r'^[A-Z]{2}[0-9]{2}[A-Z]{2}[0-9]{4}$'),          # KA01AB1234
@@ -136,7 +136,7 @@ class GoogleVisionOCR:
         Run TEXT_DETECTION on the image (vehicle crop or plate crop).
 
         Returns:
-            (plate_text, confidence)  — confidence is always 0.95 when
+            (plate_text, confidence)  -- confidence is always 0.95 when
             Vision finds a plate-like string.
         """
         if not self._available or image is None or image.size == 0:

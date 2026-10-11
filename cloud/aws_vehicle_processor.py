@@ -286,7 +286,7 @@ class AWSVehicleProcessor:
                 )
                 rekognition_data['faces_detected'] = len(faces_response.get('FaceDetails', []))
                 if rekognition_data['faces_detected'] > 0:
-                    logger.info(f"⚠️ Privacy Alert: {rekognition_data['faces_detected']} faces detected in vehicle image")
+                    logger.info(f"[WARN]  Privacy Alert: {rekognition_data['faces_detected']} faces detected in vehicle image")
             except Exception as e:
                 logger.warning(f"Face detection failed: {e}")
             
@@ -298,7 +298,7 @@ class AWSVehicleProcessor:
                 )
                 rekognition_data['moderation_labels'] = moderation_response.get('ModerationLabels', [])
                 if rekognition_data['moderation_labels']:
-                    logger.warning(f"⚠️ Content warning: Moderation labels detected")
+                    logger.warning(f"[WARN]  Content warning: Moderation labels detected")
             except Exception as e:
                 logger.warning(f"Moderation detection failed: {e}")
             
@@ -550,10 +550,10 @@ class AWSVehicleProcessor:
         try:
             lines = content.split('\n')
             for line in lines:
-                if '├─' in line or '└─' in line:
+                if '  ' in line or '  ' in line:
                     parts = line.split(':', 1)
                     if len(parts) == 2:
-                        key = parts[0].strip().replace('├─ ', '').replace('└─ ', '').lower().replace(' ', '_')
+                        key = parts[0].strip().replace('   ', '').replace('   ', '').lower().replace(' ', '_')
                         value = parts[1].strip()
                         
                         # Convert specific fields

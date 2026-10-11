@@ -17,7 +17,7 @@ class ColorClassifier:
     Improvement over the previous KMeans approach:
     - Works on the lower-centre body region (avoids roof/shadow/windscreen)
     - Uses LAB space where perceptual distance is more uniform
-    - No random-state dependency → consistent results
+    - No random-state dependency -> consistent results
     """
 
     # Reference colours in BGR
@@ -62,7 +62,7 @@ class ColorClassifier:
             if h < 20 or w < 20:
                 return "unknown"
 
-            # Sample the central body band: rows 40–75%, cols 15–85%
+            # Sample the central body band: rows 40-75%, cols 15-85%
             r0 = int(h * 0.40);  r1 = int(h * 0.75)
             c0 = int(w * 0.15);  c1 = int(w * 0.85)
             roi = vehicle_image[r0:r1, c0:c1]

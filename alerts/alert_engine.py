@@ -532,12 +532,12 @@ class AlertEngine:
             if plate_upper != entry_plate:
                 continue
 
-            # Plate matches — now check optional colour constraint
+            # Plate matches -- now check optional colour constraint
             entry_color = str(entry.get('color', '')).strip()
             if entry_color:
                 detection_color = str(detection_data.get('color', '')).strip()
                 if entry_color.lower() != detection_color.lower():
-                    continue   # Colour mismatch — keep looking
+                    continue   # Colour mismatch -- keep looking
 
             # Match found
             return {
