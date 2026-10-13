@@ -122,7 +122,7 @@ button { cursor: pointer; }
   height: var(--topbar-h); padding: 0 24px;
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
-.menu-btn { display: none; }
+.icon-btn.menu-btn { display: none; }
 .page-title { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
 .quick-search {
   display: flex; align-items: center; gap: 8px; margin-left: auto;
@@ -146,14 +146,15 @@ button { cursor: pointer; }
 .banner-danger { background: var(--danger-soft); border-color: #f2c4bf; color: #7d1a14; }
 .banner-info { background: var(--accent-soft); border-color: #c9d8f8; color: #173a8f; }
 
-main { padding: 20px 24px 72px; outline: none; }      /* room below so notices never sit on the last controls */
-.view { display: grid; gap: 16px; max-width: 1480px; }
+main:focus-visible { outline: none; }
+main { padding: 20px 24px 72px; }      /* room below so notices never sit on the last controls */
+.view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 1480px; }
 .view-narrow { max-width: 440px; margin: 40px auto; }
 
 .grid { display: grid; gap: 16px; align-items: start; }
 .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.grid-main { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.grid-main { grid-template-columns: minmax(0, 2.7fr) minmax(0, 1fr); }
 .panel-span { grid-column: 1 / -1; }
 
 /* ------------------------------------------------------------------ 4. components */
@@ -189,7 +190,7 @@ main { padding: 20px 24px 72px; outline: none; }      /* room below so notices n
 .segmented button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 
 /* forms */
-.field { display: grid; gap: 4px; min-width: 0; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
 .field-grow { flex: 1 1 220px; }
 .field-label { font-size: 12px; font-weight: 600; color: var(--text-2); }
 .field-hint { font-size: 12px; color: var(--text-3); min-height: 18px; }
@@ -254,7 +255,7 @@ legend + * { clear: both; }
 /* panels */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; box-shadow: var(--shadow); min-width: 0; }
 .panel-flush { padding: 0; overflow: hidden; }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; min-height: 24px; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-bottom: 12px; min-height: 24px; }
 .panel-head h2 { font-size: 14.5px; font-weight: 650; }
 .panel-head .muted { font-size: 12.5px; text-align: right; }
 
@@ -464,7 +465,7 @@ details.readings ul { margin-top: 4px; display: grid; gap: 2px; font-family: var
 @media (max-width: 1023px) {
   .sidebar { position: fixed; left: 0; top: 0; transform: translateX(-100%); box-shadow: var(--shadow-pop); }
   .sidebar.is-open { transform: none; }
-  .menu-btn { display: inline-flex; }
+  .icon-btn.menu-btn { display: inline-flex; }
   .topbar { padding: 0 12px; }
   .banners { padding: 12px 12px 0; }
   main { padding: 16px 12px 72px; }
@@ -473,14 +474,15 @@ details.readings ul { margin-top: 4px; display: grid; gap: 2px; font-family: var
   .camera-grid[data-size="6"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
-  .page-title { font-size: 15.5px; overflow: hidden; text-overflow: ellipsis; }
-  .quick-search { width: auto; flex: 1; max-width: none; margin-left: 0; }
-  #installButton span { display: none; }
+  .page-title { font-size: 15.5px; flex: none; }
+  .quick-search { width: auto; flex: 1; min-width: 0; max-width: none; margin-left: 0; }
+  #installButton { display: none; }      /* still offered under Cameras & System */
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .kpi-value { font-size: 20px; }
   .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .filters .field, .form-inline .field { flex: 1 1 140px; }
   .filters .field-grow, .form-inline .field-grow { flex-basis: 100%; }
+  .filters .field:has(input[type="datetime-local"]) { flex-basis: 100%; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .camera-grid, .camera-grid[data-size="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .camera-grid[data-size="6"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }

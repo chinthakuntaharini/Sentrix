@@ -23,7 +23,27 @@ All notable changes to Sentrix will be documented in this file.
   DynamoDB tables `Sentrix-observations` and `Sentrix-events`; snapshot retention.
 - **Evaluation tooling** (`tools/evaluate.py`) and an automated test suite (`tests/`).
 
+- **Web dashboard redesign** (`web/`): sidebar navigation with Overview, Live Cameras, Vehicle Records,
+  Vehicle History, Analytics, Watchlist & Alerts and Cameras & System; light, minimal design system;
+  responsive down to phones; no third-party scripts or fonts.
+- **Web: vehicle records and history** - server-side search, filters, sorting and paging
+  (`/api/records`); chronological history per plate with date and camera filters, original OCR output,
+  movement events, evidence snapshots and clearly separated unconfirmed matches (`/api/history`).
+- **Web: cameras** - camera management through the shared camera registry and 2×2 / 4×4 / 6×6 live
+  preview grids fed by the running desktop app over a loopback-only bridge (`multicam/live_bridge.py`).
+- **Web: access control** - optional access token (`SENTRIX_WEB_TOKEN`); camera, preview and snapshot
+  endpoints are local-only without one. Security headers and a content security policy.
+- **Web: data honesty** - explicit demonstration mode, data-source status, "unavailable" instead of
+  placeholder figures, real watchlist removal, failures reported.
+- **Web tests**: backend regression tests against a recording of the original API and browser tests.
+
 ### Changed
+- **Web**: the service worker is versioned with the application files and never caches API responses
+  (previously cache-first, which could keep serving old files); Chart.js and Google Fonts are no longer
+  loaded from CDNs. The dashboard requests real records only (`demo=0`); callers that send no `demo`
+  parameter get the earlier behaviour, with sample records now flagged `is_demo`.
+- **Web**: `DELETE /api/watchlist` now really removes the entry and `POST` reports database failures
+  and duplicates (both previously answered "success" regardless).
 - The main window shows the camera grid in place of the single video pane; *File → Camera Source* now
   adds the source as a camera and enlarges it.
 - The Detections table has a **Camera** column.

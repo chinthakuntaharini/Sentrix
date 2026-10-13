@@ -138,6 +138,7 @@
 
     var showPicture = status.state === 'online' && tile.hasImage;
     tile.img.hidden = !showPicture;
+    tile.box.dataset.picture = showPicture ? '1' : '0';
     tile.message.hidden = showPicture;
     if (!showPicture) {
       var text = messageFor(tile, status);

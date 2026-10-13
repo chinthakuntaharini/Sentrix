@@ -265,6 +265,21 @@ class OverviewAndAnalyticsTests(WebTestCase):
         self.assertEqual(cameras, {"Gate 1": 7, "Exit Gate": 2, "North Road": 2, "Parking Area": 1})
         self.assertEqual(body["camera_activity"][0]["camera"], "Gate 1")
 
+    def test_fallback_values_of_the_original_fields_are_flagged(self):
+        self.db.detections.append({"detection_id": "bare", "timestamp": "2026-10-12T13:00:00+00:00",
+                                   "plate_number": "GJ01AA0001"})
+        self.fresh()
+        bare = self.get("/api/overview").get_json()["recent"][0]
+        self.assertEqual((bare["plate_confidence"], bare["vehicle_type"], bare["camera_source"]), (0.9, "Car", "Gate-01"))
+        self.assertEqual((bare["has_plate_confidence"], bare["has_vehicle_type"], bare["has_camera"]),
+                         (False, False, False))
+        full = self.get("/api/overview").get_json()["recent"][1]
+        self.assertTrue(full["has_plate_confidence"] and full["has_vehicle_type"] and full["has_camera"])
+
+    def test_responses_say_how_many_records_were_loaded(self):
+        database = self.get("/api/overview").get_json()["database"]
+        self.assertEqual((database["records_loaded"], database["record_limit"]), (12, 300))
+
     def test_camera_status_is_reported_as_unknown_when_the_engine_is_not_running(self):
         cameras = self.get("/api/overview").get_json()["cameras"]
         self.assertTrue(cameras["available"])
@@ -305,6 +320,15 @@ class RecordsTests(WebTestCase):
         self.assertEqual({v["plate_norm"] for v in self.records("camera=Parking%20Area")["items"]}, {"22BH1234AA"})
         self.assertEqual({v["plate_norm"] for v in self.records("camera=north%20road")["items"]},
                          {"KA02MN1826", "HR26DQ5511"})
+
+    def test_state_filter_accepts_the_codes_used_by_analytics(self):
+        self.db.detections.append({"detection_id": "zz", "timestamp": "2026-10-12T13:00:00+00:00",
+                                   "plate_number": "ZZ99ZZ9999", "vehicle_type": "car"})
+        self.db.detections.append({"detection_id": "or", "timestamp": "2026-10-12T13:01:00+00:00",
+                                   "plate_number": "OR02AB1234", "vehicle_type": "car"})
+        self.fresh()
+        self.assertEqual({v["plate_norm"] for v in self.records("state=OTH")["items"]}, {"ZZ99ZZ9999"})
+        self.assertEqual({v["plate_norm"] for v in self.records("state=OD")["items"]}, {"OR02AB1234"})   # OD and OR: Odisha
 
     def test_status_filters(self):
         self.assertEqual({v["plate_norm"] for v in self.records("status=known")["items"]}, {"MH12DE1433"})
@@ -418,6 +442,13 @@ class HistoryTests(WebTestCase):
         self.assertEqual([t["timestamp"][:10] for t in ranged["timeline"]], ["2026-10-10", "2026-10-11"])
         self.assertEqual(ranged["summary"]["matching_before_filters"], 4)
         self.assertEqual(ranged["cameras"], ["Exit Gate", "Gate 1"])      # filter options stay complete
+        # A filter narrows the timeline, not what is known about the vehicle
+        self.assertTrue(ranged["summary"]["filtered"])
+        self.assertTrue(ranged["analysis"]["is_known"])
+        self.assertEqual(ranged["summary"]["first_seen"][:10], "2026-10-09")
+        one_camera = self.history("plate=MH12DE1433&camera=exit%20gate")
+        self.assertTrue(one_camera["analysis"]["is_known"])
+        self.assertFalse(self.history("plate=MH12DE1433")["summary"]["filtered"])
 
     def test_unknown_plate_offers_suggestions(self):
         body = self.history("plate=TS09")
@@ -738,6 +769,22 @@ class CameraApiTests(WebTestCase):
         self.assertEqual(registry.get(b["camera_id"]).tile_index, 0)
         self.assertIsNone(registry.get(a["camera_id"]).tile_index)           # evicted, not duplicated
 
+    def test_grid_layout_follows_the_shared_tile_rule(self):
+        ids = [self.post({"name": f"Cam {n}", "source": str(n)}).get_json()["camera"]["camera_id"] for n in range(6)]
+        self.client.put(f"/api/cameras/{ids[5]}", json={"tile_index": 0}, environ_base=LOCAL)
+        body = self.get("/api/cameras?tiles=4").get_json()
+        grid = body["grid"]
+        self.assertEqual((grid["tile_count"], grid["pages"]), (4, 2))
+        self.assertEqual(grid["tiles"]["0"], ids[5])                         # pinned camera keeps its tile
+        self.assertEqual([grid["tiles"][str(i)] for i in range(1, 6)], ids[:5])
+        registry = self.desktop_registry()
+        self.assertEqual({str(k): v for k, v in registry.tile_layout(8).items()}, grid["tiles"])   # same as the desktop
+        self.assertEqual(self.get("/api/cameras?tiles=36").get_json()["grid"]["pages"], 1)
+        self.assertNotIn("grid", self.get("/api/cameras?tiles=5").get_json())  # only 2x2, 4x4, 6x6
+        first = self.get("/api/cameras").get_json()["revision"]
+        self.client.put(f"/api/cameras/{ids[0]}", json={"location": "Yard"}, environ_base=LOCAL)
+        self.assertNotEqual(self.get("/api/cameras/live").get_json()["revision"], first)
+
     def test_changes_made_in_the_desktop_app_are_seen(self):
         from multicam.camera_config import CameraConfig
         self.post({"name": "Gate 1", "source": "0"})
@@ -883,7 +930,8 @@ class PwaTests(WebTestCase):
         self.assertIn(f"style.css?v={version}", page)
         for name in self.web.PRECACHE_FILES:
             self.assertIn(f"/static/{name}?v={version}", sw)
-            self.assertEqual(self.get(f"/static/{name}?v={version}").status_code, 200, name)
+            with self.get(f"/static/{name}?v={version}") as response:
+                self.assertEqual(response.status_code, 200, name)
 
     def test_version_changes_when_an_asset_changes(self):
         before = self.web.asset_version()

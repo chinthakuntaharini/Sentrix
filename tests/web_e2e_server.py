@@ -130,8 +130,6 @@ class Site:
         self.web = load_web_app()
         self.home = self.web.DATA_DIR
         self.registry = CameraRegistry(self.home / "cameras.json", secrets=MemorySecretStore())
-        for spec in CAMERAS:
-            self.registry.add(CameraConfig(**spec))
         gateway = CameraGateway(self.home, enabled=True)
         gateway._registry = self.registry
         self.web.cameras = gateway
@@ -165,7 +163,16 @@ class Site:
     # -- switches -------------------------------------------------------
 
     def reset(self):
+        from multicam.camera_config import CameraConfig
         web = self.web
+        current = [(c.name, c.source, c.enabled, c.zone, c.tile_index) for c in self.registry.list()]
+        wanted = [(c.name, c.source, c.enabled, c.zone, c.tile_index)
+                  for c in (CameraConfig(**spec) for spec in CAMERAS)]
+        if [c[:1] + c[2:] for c in current] != [c[:1] + c[2:] for c in wanted] or len(current) != len(wanted):
+            for cam in self.registry.list():
+                self.registry.remove(cam.camera_id)
+            for spec in CAMERAS:
+                self.registry.add(CameraConfig(**spec))
         self.db = FakeWebDynamo(detections=build_detections())
         web.db_manager = self.db
         web.policy.token = ""

@@ -600,7 +600,8 @@ different distances and angles, cars and motorcycles, blur, glare and partly hid
 python -m unittest discover -s tests
 ```
 
-190 tests, no extra packages and no AI models needed. They cover camera configuration and credential
+261 tests, no extra packages and no AI models needed (the browser test is skipped without Node.js 22+
+and Chrome or Edge). Besides the website (see *Web Dashboard* below) they cover camera configuration and credential
 handling, capture failure and recovery, the tracker, plate aggregation, the OCR cascade, cross-camera
 matching and false-match prevention, entry/exit de-duplication, persistence and restart, cloud and
 storage failures, the grid layouts, the dialogs, the history and event views, and the main window end to
@@ -620,8 +621,14 @@ application logic, not recognition accuracy.
 - **Not yet tried with physical cameras or a live AWS account** in this upgrade: it was exercised with
   video files, simulated streams and an in-memory stand-in for DynamoDB. USB/RTSP capture uses the same
   OpenCV calls as before.
-- **The web dashboard is unchanged.** It still shows the detections feed (now with camera names). The
-  multi-camera history is not exposed there, because the web API has no authentication.
+- **The web dashboard** shows live previews and edits cameras only on the monitoring computer (or after
+  signing in with an access token), and only while the desktop app is running its feeds. Previews are
+  refreshed snapshots, not a video stream, and carry no audio.
+- **The website reads at most 300 detection records**, using the existing DynamoDB `Scan`. With more
+  stored detections the set returned is not guaranteed to be the newest; a time-ordered index would be
+  needed to fix that and was not added.
+- **Website access is a single shared token**, not user accounts; without a token the data pages are open
+  as they were before.
 - **The S3 / Rekognition "AWS vehicle processing" module is not connected** to the multi-camera pipeline;
   evidence snapshots stay on this computer and cloud records reference them by local path.
 - **Camera configuration is per computer**; it is not synchronised through the cloud.
@@ -650,6 +657,90 @@ application logic, not recognition accuracy.
 | Log line **OCR engine PaddleOCR could not read a clean test plate; it will not be used** | The installed PaddleOCR is not working on this machine. Harmless – EasyOCR continues. |
 | Records are not appearing in DynamoDB | Uploads are in the background and retried every minute; local history is complete regardless. Check credentials under *Settings → AWS Cloud DB*. |
 | `WinError 1114` at startup | Start with `python main.py` (or the provided launcher): the AI libraries must load before the UI toolkit. |
+
+## 🌐 Web Dashboard
+
+The website (`web/`) is the same Flask + HTML/CSS/JavaScript PWA as before, redesigned as a dashboard
+with a sidebar and seven sections: **Overview**, **Live Cameras**, **Vehicle Records**, **Vehicle
+History**, **Analytics**, **Watchlist & Alerts** and **Cameras & System**. No build step, no framework
+and nothing loaded from other sites.
+
+### Running it
+
+```bash
+python start_web_app.py      # opens http://localhost:5000
+# or, exactly as the Procfile / Dockerfile do:
+python web/app.py            # PORT=5000 by default
+```
+
+It reads the same settings as the desktop app (`~/.Sentrix/settings.json`, AWS keys from there or the
+environment). All routes that existed before (`/api/live-feed`, `/api/analytics`, `/api/vehicle/<plate>`,
+`/api/known-vehicles`, `/api/watchlist`, `/api/health`, `/manifest.json`, `/sw.js`) still answer with the
+same fields; newer information is only added as extra fields or new endpoints (`/api/overview`,
+`/api/records`, `/api/history`, `/api/cameras...`, `/api/system`, `/api/session`).
+
+### Where the data comes from
+
+| Shown in the sidebar | Meaning |
+|---|---|
+| **Live data** | Records read from DynamoDB. |
+| **Local history** | DynamoDB could not be reached; the history of this computer (`~/.Sentrix/sentrix_history.db`) is shown instead. Only when the website runs on the monitoring computer. |
+| **Database unavailable** | Nothing could be read. Figures say *Unavailable*; nothing is filled in. |
+| **Demonstration data** | Sample vehicles, switched on by hand under *Cameras & System → Data*. Every record is labelled *Demo*, it is never mixed with real records and cannot be edited. |
+| **Offline** | The browser cannot reach the server. |
+
+The website loads up to 300 detection records per request, as before. When that limit is reached the
+pages say so. (The existing query is a DynamoDB `Scan` with a limit, so with more than 300 stored
+detections the 300 it returns are not guaranteed to be the newest - see Limitations.)
+
+### Cameras on the website
+
+The browser never opens a camera and runs no detection. On the **monitoring computer**:
+
+- *Cameras & System* adds, edits, enables/disables and removes cameras in the same registry the desktop
+  app uses (`~/.Sentrix/cameras.json`). The desktop app picks changes up by itself, and the other way round.
+  Stream passwords are sent once, stored in the system keychain and never returned by the API, shown
+  again or kept in the browser.
+- *Live Cameras* shows 2×2, 4×4 or 6×6 tiles with name, connection status, time of the latest frame and
+  last plate, a click-to-enlarge view, and a per-tile camera choice shared with the desktop grid.
+  Pictures are JPEG previews (about 0.5 to 4 per second depending on the layout, boxes drawn by the engine)
+  that the **running desktop app** hands to the website over a connection on `127.0.0.1` protected by a
+  random token (*Settings → Multi-Camera → Web dashboard*, on by default; takes effect when the feeds start).
+- Without the desktop app running its feeds there is no status and no picture, and the page says so.
+  There is no placeholder video.
+
+In cloud deployments (AWS Lambda, Vercel) there is no monitoring computer: camera pages report that they
+are unavailable there; records, history, analytics and watchlist work from DynamoDB.
+
+### Access
+
+| Setting | Effect |
+|---|---|
+| nothing (default) | As before: the data pages and the watchlist are open to anyone who can reach the address. Cameras, previews and evidence snapshots answer **only** requests made on the monitoring computer itself. |
+| `SENTRIX_WEB_TOKEN=<secret>` (or `web_access_token` in settings.json) | Everything except `/api/health` needs signing in with the token (HttpOnly, SameSite=Strict session cookie; `Authorization: Bearer` for scripts). Signed-in users can use the camera pages from other devices. Five wrong attempts lock the address out for 30 s. |
+| `SENTRIX_WEB_SECURE_COOKIE=1` | Send the session cookie over HTTPS only (set this behind HTTPS). |
+| `SENTRIX_WEB_CAMERAS=off` | Switch the camera features of the website off. |
+| `SENTRIX_WEB_DATA_SOURCE=local` | Prefer the local history over DynamoDB. |
+
+There are no user accounts or roles: one shared token. For use over a network, set a token and serve
+the site over HTTPS (the built-in Flask server is a development server).
+
+### Installing and updating (PWA)
+
+*Install app* (top bar or *Cameras & System*) installs the dashboard where the browser supports it
+(HTTPS or localhost). The service worker caches only the application files, under a name that contains
+their version; when a file changes, the open dashboard shows *A new version of Sentrix is ready*.
+Live data is never cached - offline, the app opens and says it has no connection. Installations that
+still have the earlier cache-first worker are switched over automatically on their next visit.
+
+### Website tests
+
+`tests/test_web_api.py` (70 tests) checks the backend against a recording of the original API
+(`tests/fixtures/web_api_legacy.json`), data honesty, search, history, watchlist, access control, cameras
+and the PWA files. `tests/test_web_e2e.py` drives the real pages in headless Chrome or Edge (needs
+Node.js 22+; skipped otherwise): navigation, records, history, watchlist, outages, offline, the three
+camera grids, camera management, sign-in, responsive layouts and service-worker updates. Both use
+fixtures only - an in-memory database and synthetic test frames - never AWS, real cameras or `~/.Sentrix`.
 
 ## 🤝 Contributing
 

@@ -786,7 +786,7 @@
         S.$('historyResult').hidden = true;
       }
       var input = S.$('historyPlate');
-      if (document.activeElement !== input || fresh) { input.value = S.normalisePlate(params.plate); }
+      if (fresh || changedPlate) { input.value = S.normalisePlate(params.plate); }
       S.$('historyFrom').value = params.from || '';
       S.$('historyTo').value = params.to || '';
       var camera = S.$('historyCamera');

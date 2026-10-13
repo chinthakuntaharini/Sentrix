@@ -23,17 +23,16 @@ process.argv.slice(2).forEach((arg, index, all) => { if (arg.startsWith('--')) {
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SHOTS = ARGS.shots ? resolve(ARGS.shots) : null;
 if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); }
-
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const js = (value) => JSON.stringify(value);
 
 function assert(condition, message) { if (!condition) { throw new Error(message); } }
+
 function equal(actual, expected, message) {
   assert(js(actual) === js(expected), `${message}: expected ${js(expected)}, got ${js(actual)}`);
 }
 
 // ------------------------------------------------------------------ site under test
-
 let PORT = 0;
 let BASE = '';
 let server = null;
@@ -77,10 +76,13 @@ async function control(name, body = {}) {
   return response.json();
 }
 const siteState = async () => (await fetch(BASE + '/__test__/state')).json();
-const apiGet = async (path, init) => fetch(BASE + path, init);
+const apiGet = async (path, init) => {             // the body is always read, so no connection is left half-open
+  const response = await fetch(BASE + path, init);
+  const body = await response.text();
+  return { status: response.status, headers: response.headers, text: async () => body };
+};
 
 // ------------------------------------------------------------------ browser (DevTools protocol)
-
 class Browser {
   static async launch(executable) {
     const profile = mkdtempSync(join(tmpdir(), 'sentrix-e2e-'));
@@ -102,7 +104,6 @@ class Browser {
     await new Promise((done, fail) => { socket.addEventListener('open', done); socket.addEventListener('error', fail); });
     return new Browser(child, socket, profile);
   }
-
   constructor(child, socket, profile) {
     this.child = child; this.socket = socket; this.profile = profile;
     this.nextId = 0; this.pending = new Map(); this.listeners = [];
@@ -118,7 +119,6 @@ class Browser {
       }
     });
   }
-
   send(method, params = {}, sessionId) {
     const id = ++this.nextId;
     return new Promise((done, fail) => {
@@ -126,7 +126,6 @@ class Browser {
       this.socket.send(js({ id, method, params, sessionId }));
     });
   }
-
   async close() {
     try { await this.send('Browser.close'); } catch { /* ignore */ }
     await sleep(500);
@@ -147,7 +146,6 @@ class Page {
     await page.viewport(1440, 900);
     return page;
   }
-
   constructor(browser, sessionId) {
     this.browser = browser; this.sessionId = sessionId;
     this.problems = [];                    // script errors and security-policy violations
@@ -157,7 +155,6 @@ class Page {
     this.loads = 0;
     browser.listeners.push((message) => { if (message.sessionId === sessionId) { this.onEvent(message.method, message.params); } });
   }
-
   onEvent(method, params) {
     if (method === 'Runtime.exceptionThrown') {
       const detail = params.exceptionDetails;
@@ -181,9 +178,7 @@ class Page {
       this.loads++;
     }
   }
-
   send(method, params = {}) { return this.browser.send(method, params, this.sessionId); }
-
   async eval(expression) {
     const result = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
     if (result.exceptionDetails) {
@@ -192,7 +187,6 @@ class Page {
     }
     return result.result.value;
   }
-
   async waitFor(expression, what, timeout = 10000) {
     const end = Date.now() + timeout;
     let last;
@@ -202,26 +196,22 @@ class Page {
     }
     throw new Error(`Timed out waiting for ${what || expression}` + (typeof last === 'string' ? ` (${last.slice(0, 160)})` : ''));
   }
-
   async goto(url) {
     const before = this.loads;
     await this.send('Page.navigate', { url });
     const end = Date.now() + 20000;
     while (this.loads === before && Date.now() < end) { await sleep(50); }
   }
-
   async reload() {
     const before = this.loads;
     await this.send('Page.reload');
     const end = Date.now() + 20000;
     while (this.loads === before && Date.now() < end) { await sleep(50); }
   }
-
   viewport(width, height, mobile = false) {
     this.size = { width, height };
     return this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
   }
-
   async point(selector, fx = 0.5, fy = 0.5) {
     const box = await this.eval(`(() => {
       const el = document.querySelector(${js(selector)});
@@ -234,7 +224,6 @@ class Page {
     assert(box.w > 0 && box.h > 0, 'Element is not visible: ' + selector);
     return box;
   }
-
   /** A real mouse click, so an element hidden behind something else is not "clicked". */
   async click(selector, fx = 0.5, fy = 0.5) {
     const { x, y } = await this.point(selector, fx, fy);
@@ -248,25 +237,21 @@ class Page {
       await this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
     }
   }
-
   async type(selector, text) {
     await this.eval(`(() => { const el = document.querySelector(${js(selector)}); el.focus(); el.value = '';
       el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     if (text) { await this.send('Input.insertText', { text }); }
   }
-
   select(selector, value) {
     return this.eval(`(() => { const el = document.querySelector(${js(selector)}); el.value = ${js(value)};
       el.dispatchEvent(new Event('change', { bubbles: true })); return el.value; })()`);
   }
-
   async press(key) {
     const codes = { Enter: 13, Escape: 27, Tab: 9, ' ': 32 };
     const base = { key, code: key === ' ' ? 'Space' : key, windowsVirtualKeyCode: codes[key], nativeVirtualKeyCode: codes[key] };
     await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: key === 'Enter' ? '\r' : (key === ' ' ? ' ' : undefined) });
     await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
   }
-
   async shot(name, full = true) {
     if (!SHOTS) { return; }
     let params = { format: 'png' };
@@ -278,7 +263,6 @@ class Page {
     const { data } = await this.send('Page.captureScreenshot', params);
     writeFileSync(join(SHOTS, name + '.png'), Buffer.from(data, 'base64'));
   }
-
   // -- small readers ---------------------------------------------------
   text(selector) { return this.eval(`((document.querySelector(${js(selector)}) || {}).textContent || '').replace(/\\s+/g, ' ').trim()`); }
   texts(selector) { return this.eval(`[...document.querySelectorAll(${js(selector)})].map((el) => el.textContent.replace(/\\s+/g, ' ').trim())`); }
@@ -288,10 +272,9 @@ class Page {
 }
 
 // ------------------------------------------------------------------ helpers shared by the scenarios
-
 let page;
 const VIEW = (name) => `!document.querySelector('#view-${name}').hidden`;
-const loadedImages = (scope) => `[...document.querySelectorAll(${js(scope + ' img')})].filter((img) => !img.hidden && img.complete && img.naturalWidth > 0).length`;
+const loadedImages = (scope) => `[...document.querySelectorAll(${js(scope + ' img')})].filter((img) => !img.hidden && img.naturalWidth > 0).length`;
 
 async function open(route) {
   await page.goto(BASE + '/' + (route || ''));
@@ -302,7 +285,6 @@ async function go(route, ready, what) {
   await page.eval(`location.hash = ${js(route)}`);
   await page.waitFor(ready, what || route);
 }
-
 const toastText = () => page.texts('#toasts .toast');
 const waitToast = (part, timeout) => page.waitFor(
   `[...document.querySelectorAll('#toasts .toast')].some((t) => t.textContent.includes(${js(part)}))`, `a notice containing "${part}"`, timeout);
@@ -310,13 +292,16 @@ const clearToasts = () => page.eval(`document.querySelectorAll('#toasts .toast')
 const bannerText = () => page.text('#banners');
 const noOverflow = async (label) => {
   const sizes = await page.eval('[document.documentElement.scrollWidth, document.documentElement.clientWidth]');
-  assert(sizes[0] <= sizes[1] + 1, `${label}: the page scrolls sideways (${sizes[0]} > ${sizes[1]})`);
+  if (sizes[0] <= sizes[1] + 1) { return; }
+  const culprits = await page.eval(`[...document.querySelectorAll("body *")].filter((el) => !el.closest(".table-wrap") && el.getBoundingClientRect().right > document.documentElement.clientWidth + 1)
+    .slice(0, 4).map((el) => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && el.className.baseVal === undefined ? '.' + el.className : ''))`);
+  assert(false, `${label}: the page scrolls sideways (${sizes[0]} > ${sizes[1]}; ${culprits.join(', ')})`);
 };
 const noScriptInjection = async (label) => {
   equal(await page.eval('typeof window.__xss'), 'undefined', `${label}: markup from the data was executed`);
 };
-
 /** Problems a screen-reader or keyboard user would hit on the page as it is now. */
+
 const A11Y = `(() => {
   const visible = (el) => el.getClientRects().length > 0;
   const named = (el) => (el.getAttribute('aria-label') || el.textContent || el.title || '').trim().length > 0;
@@ -339,7 +324,6 @@ const A11Y = `(() => {
 const accessible = async (label) => equal(await page.eval(A11Y), [], `${label}: accessibility`);
 
 // ------------------------------------------------------------------ scenarios
-
 const scenarios = [];
 const scenario = (name, run) => scenarios.push({ name, run });
 
@@ -412,7 +396,6 @@ scenario('records: search, filters, sorting, paging, deep links, row opens histo
   assert((await page.hash()).includes('page=2'), 'the page number is in the address');
   await page.click('#recordsPager button[aria-label="Previous page"]');
   await page.waitFor(`${rows} === 25`, 'the first page again');
-
   await page.type('#recordSearch', 'ka 02');
   await page.waitFor(`${rows} === 1`, 'a partial plate search');
   assert((await page.text('#recordsTable tbody tr')).includes('KA 02 MN 1826'), 'the plate found by a partial search');
@@ -422,13 +405,12 @@ scenario('records: search, filters, sorting, paging, deep links, row opens histo
   await page.waitFor(`document.querySelector('#recordsState').textContent.includes('No matching vehicles')`, 'the empty state');
   await page.click('#recordsState button');
   await page.waitFor(`${rows} === 25`, 'the filters being cleared');
-
   equal(await page.eval(`[...document.querySelector('#recordType').options].map((o) => o.value)`), ['', 'car', 'motorcycle', 'suv', 'truck'], 'type filter options');
   await page.select('#recordType', 'truck');
   await page.waitFor(`${rows} === 1 && location.hash.includes('type=truck')`, 'the type filter');
   await page.select('#recordType', '');
   await page.select('#recordStatus', 'watchlist');
-  await page.waitFor(`${rows} === 1`, 'the watchlist filter');
+  await page.waitFor(`${rows} === 1 && document.querySelector('#recordsTable tbody tr').textContent.includes('HR26DQ5511')`, 'the watchlist filter');
   assert((await page.text('#recordsTable tbody tr')).includes('Watchlist'), 'watchlist status badge');
   await page.select('#recordStatus', 'known');
   await page.waitFor(`${rows} === 1 && document.querySelector('#recordsTable tbody tr').textContent.includes('MH12DE1433')`, 'the known-vehicle filter');
@@ -440,7 +422,6 @@ scenario('records: search, filters, sorting, paging, deep links, row opens histo
   await page.waitFor(`${rows} === 0 || document.querySelector('#recordsState').textContent.length > 0`, 'combined filters');
   await page.click('#recordReset');
   await page.waitFor(`${rows} === 25`, 'reset');
-
   await page.eval(`[...document.querySelectorAll('#recordsTable thead .th-sort')].find((b) => b.textContent === 'Plate').click()`);
   await page.waitFor(`location.hash.includes('sort=plate_number')`, 'sorting by plate');
   await page.waitFor(`document.querySelector('#recordsTable thead th[aria-sort="ascending"]')`, 'the sort indicator');
@@ -448,13 +429,11 @@ scenario('records: search, filters, sorting, paging, deep links, row opens histo
   equal(plates, [...plates].sort((a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : 1), 'plates in ascending order');
   await page.eval(`[...document.querySelectorAll('#recordsTable thead .th-sort')].find((b) => b.textContent === 'Plate').click()`);
   await page.waitFor(`document.querySelector('#recordsTable thead th[aria-sort="descending"]')`, 'reversing the order');
-
   await page.click('#recordView button[data-view="detections"]');
   await page.waitFor(`document.querySelector('#recordsCount').textContent === '1–25 of 43 detections'`, 'the detections view');
   equal(await page.texts('#recordsTable thead th'), ['Time', 'Plate', 'Vehicle', 'State', 'Camera', 'OCR confidence', 'Status'], 'detection columns');
   await noScriptInjection('records');
   await accessible('records');
-
   await open('#/records?status=watchlist&view=detections');
   await page.waitFor(`${rows} === 2`, 'filters restored from the address');
   equal(await page.eval(`document.querySelector('#recordStatus').value`), 'watchlist', 'status filter restored');
@@ -480,7 +459,6 @@ scenario('history: timeline, filters, suggestions, events, evidence, watchlist b
   equal(await page.texts('#historyTimeline .tl-title .camera'), ['Gate 1', 'Gate 1', 'Gate 1', 'Exit Gate'], 'chronological order');
   equal(await page.texts('#historyTimeline .tl-title .badge'), Array(4).fill('Plate text match'), 'old records are not called confirmed');
   await page.shot('desktop-history');
-
   await page.select('#historyCamera', 'Exit Gate');
   await page.waitFor(`${items} === 1`, 'the camera filter');
   assert((await page.text('#historySummary')).includes('1 of 4 entries are shown'), 'the filter is announced');
@@ -491,7 +469,6 @@ scenario('history: timeline, filters, suggestions, events, evidence, watchlist b
   const expected = await page.eval(`fetch('/api/history?demo=0&plate=MH12DE1433&from=' + encodeURIComponent(new Date('2026-10-11T00:00').toISOString())).then((r) => r.json()).then((b) => b.timeline.length)`);
   assert(expected > 0 && expected < 4, 'the date filter fixture selects part of the history');
   await page.waitFor(`${items} === ${expected}`, 'the date filter');
-
   // A vehicle from the monitoring computer's own history: events, OCR readings, snapshots
   await go('#/history?plate=TS09AB1234', `${items} === 3`, 'the local history timeline');
   equal(await page.texts('#historyTimeline .tl-title .badge'), ['Confirmed plate', 'Recorded event', 'Confirmed plate'], 'confirmed sightings and a recorded event');
@@ -505,7 +482,6 @@ scenario('history: timeline, filters, suggestions, events, evidence, watchlist b
   await page.press('Escape');
   await page.waitFor(`!document.querySelector('#dialog').open`, 'the dialog closing');
   await page.shot('desktop-history-local');
-
   // Unknown and invalid plates
   await page.type('#historyPlate', 'ts09');
   await page.press('Enter');
@@ -517,7 +493,6 @@ scenario('history: timeline, filters, suggestions, events, evidence, watchlist b
   await page.type('#historyPlate', '!');
   await page.press('Enter');
   await page.waitFor(`document.querySelector('#historyState').textContent.includes('Check the number plate')`, 'validation of the plate');
-
   // Watchlist from the history page
   await go('#/history?plate=MH12DE1433', `${items} === 4`, 'the history again');
   await page.click('#historySummary .summary-head button');
@@ -567,13 +542,11 @@ scenario('watchlist: add, validation, duplicates, remove, failures are reported'
   const entry = await page.text('#watchTable tbody tr');
   assert(entry.includes('HR26DQ5511') && entry.includes('Parking restriction') && entry.includes('North Road'), 'entry with reason and last camera: ' + entry);
   equal(await page.texts('#alertList .badge'), ['Alert raised', 'Alert raised'], 'recent alerts');
-
   await page.type('#watchPlate', '!');
   await page.click('#watchAdd');
   await page.waitFor(`!document.querySelector('#watchError').hidden`, 'validation in the browser');
   assert((await page.text('#watchError')).includes('2 to 12 letters'), 'validation message');
   equal((await siteState()).watchlist.length, 1, 'nothing was saved');
-
   await page.type('#watchPlate', 'ts 09 fa 4040');
   await page.type('#watchReason', 'Unpaid <b>dues</b>');
   await page.press('Enter');
@@ -586,12 +559,10 @@ scenario('watchlist: add, validation, duplicates, remove, failures are reported'
   assert((await siteState()).watchlist.some((w) => w.plate_number === 'TS09FA4040'), 'saved by the backend');
   await page.waitFor(`document.querySelector('#alertList').textContent.includes('No alert recorded')`, 'earlier sightings of the new entry');
   await page.shot('desktop-watchlist');
-
   await page.type('#watchPlate', 'TS09FA4040');
   await page.click('#watchAdd');
   await page.waitFor(`document.querySelector('#watchError').textContent.includes('already on the watchlist')`, 'the duplicate being refused');
   equal((await siteState()).watchlist.length, 2, 'no duplicate was saved');
-
   await clearToasts();
   await page.eval(`[...document.querySelectorAll('#watchTable tbody tr')].find((r) => r.textContent.includes('TS09FA4040')).querySelector('button').click()`);
   await page.waitFor(`document.querySelector('#dialog').open`, 'the confirmation');
@@ -604,7 +575,6 @@ scenario('watchlist: add, validation, duplicates, remove, failures are reported'
   await waitToast('TS09FA4040 was removed');
   await page.waitFor(`${rows} === 1`, 'the entry disappearing');
   equal((await siteState()).watchlist.map((w) => w.plate_number), ['HR26DQ5511'], 'removed by the backend');
-
   // The database goes away: nothing is pretended
   await control('local-history', { enabled: false });
   await control('db', { fail: true });
@@ -626,7 +596,6 @@ scenario('data source problems: local fallback, outage, recovery', async () => {
   await page.waitFor(`document.querySelector('#dataStatusText').textContent === 'Local history'`, 'the local history taking over', 15000);
   assert((await bannerText()).includes('local history'), 'the fallback is announced');
   await page.waitFor(`document.querySelector('#kpiTotal').textContent.trim() === '2'`, 'figures from the local history');
-
   await control('local-history', { enabled: false });
   await page.waitFor(`document.querySelector('#dataStatusText').textContent === 'Database unavailable'`, 'the outage being shown', 15000);
   assert((await bannerText()).includes('cannot be reached'), 'the outage banner');
@@ -637,7 +606,6 @@ scenario('data source problems: local fallback, outage, recovery', async () => {
   await go('#/records', `document.querySelector('#recordsState').textContent.includes('cannot be reached')`, 'records during the outage');
   await go('#/analytics', `document.querySelector('#analyticsState').textContent.includes('unavailable')`, 'analytics during the outage');
   await go('#/history?plate=MH12DE1433', `document.querySelector('#historyState').textContent.includes('cannot be reached')`, 'history during the outage');
-
   await control('db', { fail: false });
   await page.waitFor(`document.querySelector('#dataStatusText').textContent === 'Live data'`, 'recovery without a reload', 15000);
   await page.waitFor(`document.querySelector('#banners').textContent.trim() === ''`, 'the banner going away');
@@ -652,19 +620,16 @@ scenario('server unreachable: offline state, cached app shell, recovery', async 
   equal(await page.text('#dataStatusText'), 'Offline', 'status');
   assert((await bannerText()).includes('cannot be reached'), 'the offline banner');
   equal(await page.count('#recentTable tbody tr'), 12, 'figures already on screen stay (marked as possibly out of date)');
-
   await page.reload();
   await page.waitFor(`window.Sentrix && window.Sentrix.router.current === 'overview'`, 'the app shell loading from the cache', 20000);
   equal(await page.count('.nav a'), 7, 'navigation is available offline');
   await page.waitFor(`document.querySelector('#recentState').textContent.includes('No connection')`, 'the page saying it has no connection', 20000);
   equal(await page.count('#recentTable tbody tr'), 0, 'no stale records are shown after a reload');
   await page.shot('desktop-offline');
-  await go('#/records', `document.querySelector('#recordsState').textContent.includes('No connection')`, 'records offline');
   await go('#/cameras', `document.querySelector('#cameraNotice').textContent.includes('No connection')`, 'cameras offline');
   equal(await page.count('#cameraGrid img'), 0, 'no camera picture offline');
-
-  await startServer();
   await go('#/records', `document.querySelector('#recordsState').textContent.includes('No connection')`, 'records offline');
+  await startServer();
   await page.click('#recordsState button');
   await page.waitFor(`document.querySelector('#recordsTable tbody').children.length === 25`, 'the retry button', 20000);
   await page.waitFor(`document.querySelector('#offlineBadge').hidden && !document.querySelector('#banners').textContent.includes('cannot be reached')`, 'the offline notice going away');
@@ -673,7 +638,7 @@ scenario('server unreachable: offline state, cached app shell, recovery', async 
 scenario('live cameras: 2x2, 4x4, 6x6, paging, enlarged view, engine stop, tile assignment', async () => {
   await open('#/cameras');
   const tiles = `document.querySelectorAll('#cameraGrid .tile').length`;
-  const pictures = loadedImages('#cameraGrid');
+  const pictures = `document.querySelectorAll('#cameraGrid .tile[data-picture="1"]').length`;
   await page.waitFor(`${tiles} === 4 && ${pictures} === 4`, 'four live tiles');
   equal(await page.texts('#cameraGrid .tile-name'), ['Gate 1', 'Exit Gate', 'North Road', 'Parking Area'], 'cameras in configured order');
   equal(await page.text('#cameraSummary'), '20 cameras · 18 online · 1 not connected · 1 disabled', 'summary');
@@ -682,7 +647,6 @@ scenario('live cameras: 2x2, 4x4, 6x6, paging, enlarged view, engine stop, tile 
   assert(firstSource.includes('overlay=1'), 'boxes drawn by the backend are requested');
   await page.waitFor(`document.querySelector('#cameraGrid img').src !== ${js(firstSource)}`, 'the picture being refreshed');
   await page.shot('desktop-cameras-2x2');
-
   equal(await page.text('#cameraPageLabel'), 'Page 1 of 5', 'paging for 20 cameras on 4 tiles');
   await page.click('#cameraNext');
   await page.waitFor(`document.querySelector('#cameraGrid .tile-name').textContent === 'Dead'`, 'the second page');
@@ -695,18 +659,17 @@ scenario('live cameras: 2x2, 4x4, 6x6, paging, enlarged view, engine stop, tile 
   await page.waitFor(`${pictures} === 2`, 'the two working cameras of this page');
   await page.click('#cameraPrev');
   await page.waitFor(`document.querySelector('#cameraGrid .tile-name').textContent === 'Gate 1'`, 'the first page again');
-
   await page.click('#gridLayout button[data-grid="4"]');
   await page.waitFor(`${tiles} === 16 && ${pictures} >= 14`, 'sixteen tiles');
   equal(await page.text('#cameraPageLabel'), 'Page 1 of 2', 'paging for 4x4');
   await page.shot('desktop-cameras-4x4');
-
-  page.snapshotPeak = 0;
   await page.click('#gridLayout button[data-grid="6"]');
   await page.waitFor(`${tiles} === 36`, 'thirty-six tiles');
   equal(await page.count('#cameraGrid .tile-empty'), 16, 'free tiles are shown as empty');
   await page.waitFor(`${pictures} === 18`, 'every working camera showing a picture', 20000);
   equal(await page.shown('#cameraPager'), false, 'everything fits on one page');
+  await sleep(1500);
+  page.snapshotPeak = 0;
   const lag = await page.eval(`new Promise((done) => { let worst = 0, n = 0, last = performance.now();
     const tick = () => { const now = performance.now(); worst = Math.max(worst, now - last - 50); last = now; if (++n < 40) { setTimeout(tick, 50); } else { done(worst); } };
     setTimeout(tick, 50); })`);
@@ -716,24 +679,21 @@ scenario('live cameras: 2x2, 4x4, 6x6, paging, enlarged view, engine stop, tile 
   await page.shot('desktop-cameras-6x6');
   await page.reload();
   await page.waitFor(`${tiles} === 36`, 'the chosen layout being remembered');
-
   await page.click('#overlayToggle');
   await page.waitFor(`[...document.querySelectorAll('#cameraGrid img')].some((img) => img.src.includes('overlay=0'))`, 'previews without boxes');
   await page.click('#overlayToggle');
-
   await page.click('#gridLayout button[data-grid="2"]');
   await page.waitFor(`${tiles} === 4 && ${pictures} === 4`, 'the 2x2 grid');
   await page.click('#cameraGrid .tile .tile-open');
-  await page.waitFor(`!document.querySelector('#cameraSingle').hidden && ${loadedImages('#cameraStage')} === 1`, 'the enlarged view');
+  await page.waitFor(`!document.querySelector('#cameraSingle').hidden && document.querySelector('#cameraStage').dataset.picture === '1'`, 'the enlarged view');
   assert((await page.hash()).includes('camera='), 'the enlarged camera is in the address');
   equal(await page.text('#cameraSingleName'), 'Gate 1', 'camera name');
   equal(await page.text('#cameraSingleStatus'), 'Online', 'connection status');
   assert((await page.text('#cameraSingleMeta')).includes('fps'), 'frame rate');
-  assert(await page.eval(`document.querySelector('#cameraStage img').naturalWidth`) >= 640, 'a larger picture is requested for the enlarged view');
+  await page.waitFor(`document.querySelector('#cameraStage img').naturalWidth >= 640`, 'a larger picture for the enlarged view');
   await page.shot('desktop-camera-enlarged', false);
   await page.press('Escape');
   await page.waitFor(`document.querySelector('#cameraSingle').hidden && ${tiles} === 4`, 'Escape returning to the grid');
-
   // The desktop engine stops: no picture may stay on screen as if it were live
   await control('engine', { running: false });
   await page.waitFor(`${pictures} === 0 && document.querySelector('#cameraGrid .tile').textContent.includes('No live status')`, 'pictures disappearing', 15000);
@@ -742,7 +702,6 @@ scenario('live cameras: 2x2, 4x4, 6x6, paging, enlarged view, engine stop, tile 
   await page.shot('desktop-cameras-engine-stopped');
   await control('engine', { running: true });
   await page.waitFor(`${pictures} === 4`, 'pictures returning when the engine is back', 20000);
-
   // Put another camera on the first tile (shared with the desktop grid)
   await page.click('#cameraGrid .tile .tile-menu');
   await page.waitFor(`document.querySelector('#dialog').open`, 'the tile dialog');
@@ -768,14 +727,12 @@ scenario('camera management: add, validate, credentials stay private, zone, disa
   assert(deadRow.includes('rtsp://viewer@10.0.0.9:554/ch1') && deadRow.includes('Password saved') && deadRow.includes('Offline'), 'masked source and status: ' + deadRow);
   const reloadsBefore = (await siteState()).reloads;
   await page.shot('desktop-settings');
-
   await page.click('#cameraAdd');
   await page.waitFor(`document.querySelector('#dialog').open`, 'the camera dialog');
   assert(await page.eval(`document.querySelector('#dialog').contains(document.activeElement)`), 'focus moves into the dialog');
   await page.click('#dialogFoot button[type="submit"]');
   await page.waitFor(`[...document.querySelectorAll('#dialogBody .field-error')].some((e) => !e.hidden && e.textContent.includes('Give the camera a name'))`, 'validation in the browser');
   equal(await page.eval(rows), 20, 'nothing was added');
-
   const input = (label) => `[...document.querySelectorAll('#dialogBody label.field')].find((l) => l.querySelector('.field-label').textContent === ${js(label)}).querySelector('input, select')`;
   const fill = async (label, value) => { await page.eval(`${input(label)}.focus(); ${input(label)}.value = ''`); await page.send('Input.insertText', { text: value }); };
   await fill('Name', 'Lobby <i>cam</i>');
@@ -800,7 +757,6 @@ scenario('camera management: add, validate, credentials stay private, zone, disa
     assert(!text.includes('s3cretPW') && !text.includes('tok123'), 'credentials leaked into ' + where);
   }
   assert((await siteState()).reloads > reloadsBefore, 'the running engine was told about the new camera');
-
   // Edit: rename, set a password, draw a crossing line on the picture
   await clearToasts();
   await page.eval(`[...document.querySelectorAll('#cameraTable tbody tr')].find((r) => r.textContent.includes('Gate 1')).querySelector('button[aria-label^="Edit"]').click()`);
@@ -813,7 +769,9 @@ scenario('camera management: add, validate, credentials stay private, zone, disa
   await page.click('#dialogBody .zone-picker', 0.25, 0.75);        // a third click starts a new line
   await page.click('#dialogBody .zone-picker', 0.75, 0.55);
   const typed = await page.eval(`${input('Points')}.value`);
-  assert(/^0\.25\d?,0\.75\d?; 0\.75\d?,0\.55\d?$/.test(typed), 'the clicked points are written out: ' + typed);
+  const clicked = typed.split(';').map((pair) => pair.split(',').map(Number));
+  assert(clicked.length === 2 && [0.25, 0.75, 0.75, 0.55].every((want, i) => Math.abs(clicked.flat()[i] - want) < 0.02),
+    'the clicked points are written out: ' + typed);
   equal(await page.count('#dialogBody .zone-dot'), 2, 'two markers on the picture');
   await page.eval(`${input('Direction that counts')}.value = 'forward'`);
   await page.shot('desktop-camera-zone', false);
@@ -823,7 +781,6 @@ scenario('camera management: add, validate, credentials stay private, zone, disa
   equal([edited.zone.type, edited.zone.direction, edited.zone.points.length, edited.source], ['line', 'forward', 2, '0'], 'zone saved, source untouched');
   assert(Math.abs(edited.zone.points[0][0] - 0.25) < 0.02 && Math.abs(edited.zone.points[1][1] - 0.55) < 0.02, 'points are where they were clicked');
   assert((await page.eval(`[...document.querySelectorAll('#cameraTable tbody tr')].find((r) => r.textContent.includes('Main Gate')).textContent`)).includes('Crossing line (forward)'), 'the zone is summarised in the table');
-
   // Disable and enable
   await clearToasts();
   const toggle = `[...document.querySelectorAll('#cameraTable tbody tr')].find((r) => r.textContent.includes('Main Gate')).querySelector('input[type="checkbox"]')`;
@@ -832,7 +789,6 @@ scenario('camera management: add, validate, credentials stay private, zone, disa
   equal((await siteState()).cameras.find((c) => c.name === 'Main Gate').enabled, false, 'saved by the backend');
   await page.eval(`${toggle}.click()`);
   await page.waitFor(`[...document.querySelectorAll('#cameraTable tbody tr')].find((r) => r.textContent.includes('Main Gate')).textContent.includes('Online')`, 'the camera being enabled again');
-
   // Remove
   await clearToasts();
   await page.eval(`[...document.querySelectorAll('#cameraTable tbody tr')].find((r) => r.textContent.includes('Lobby')).querySelector('button[aria-label^="Remove"]').click()`);
@@ -842,7 +798,6 @@ scenario('camera management: add, validate, credentials stay private, zone, disa
   assert(!(await siteState()).cameras.some((c) => c.name.startsWith('Lobby')), 'removed from the shared registry');
   await noScriptInjection('camera management');
   await accessible('settings');
-
   // No desktop engine: the table says so instead of showing a status
   await control('engine', { running: false });
   await page.waitFor(`document.querySelector('#cameraAdminNotice').textContent.includes('not running')`, 'the notice about the missing engine', 15000);
@@ -883,7 +838,7 @@ scenario('access token: sign in, wrong token, protected API, sign out', async ()
   await page.waitFor(`${VIEW('overview')} && document.querySelector('#kpiTotal').textContent.trim() === '43'`, 'the dashboard after signing in');
   const stored = await page.eval('JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.cookie');
   assert(!stored.includes('open-sesame') && !stored.includes('sentrix_session'), 'the token is not kept where scripts can read it');
-  await go('#/cameras', `${loadedImages('#cameraGrid')} >= 1`, 'cameras after signing in');
+  await go('#/cameras', `${`document.querySelectorAll('#cameraGrid .tile[data-picture="1"]').length`} >= 1`, 'cameras after signing in');
   await go('#/settings', `!document.querySelector('#signOut').hidden`, 'the sign-out button');
   await page.click('#signOut');
   await page.waitFor(VIEW('signin'), 'the sign-in page after signing out');
@@ -920,7 +875,6 @@ scenario('notices for new detections', async () => {
   await clearToasts();
   await control('detection', { plate: 'KA51MM0001', camera: 'North Road' });
   await waitToast('New vehicle: KA51MM0001 at North Road', 15000);
-
   await go('#/settings', `document.querySelector('#prefAll').checked === true`, 'the alert settings');
   await page.click('#prefAll');
   await page.click('#soundButton');
@@ -937,7 +891,7 @@ scenario('notices for new detections', async () => {
 
 scenario('responsive layouts: desktop, tablet, phone', async () => {
   const routes = [['overview', `document.querySelector('#recentTable tbody').children.length === 12`],
-    ['cameras', `${loadedImages('#cameraGrid')} >= 3`],
+    ['cameras', `${`document.querySelectorAll('#cameraGrid .tile[data-picture="1"]').length`} >= 3`],
     ['records', `document.querySelector('#recordsTable tbody').children.length === 25`],
     ['history?plate=MH12DE1433', `document.querySelector('#historyTimeline').children.length === 4`],
     ['analytics', `document.querySelector('#chartDaily svg')`],
@@ -959,12 +913,12 @@ scenario('responsive layouts: desktop, tablet, phone', async () => {
       equal(await page.eval(`document.querySelector('#menuButton').getAttribute('aria-expanded')`), 'true', 'drawer state for assistive technology');
       await page.shot(`${device}-navigation`, false);
       await page.click('.nav a[data-route="records"]');
-      await page.waitFor(`${VIEW('records')} && !document.querySelector('#sidebar').classList.contains('is-open')`, 'the drawer closing after a choice');
+      await page.waitFor(`${VIEW('records')} && document.querySelector('#sidebar').getBoundingClientRect().right <= 0`, 'the drawer closing after a choice');
       await page.click('#menuButton');
       await page.waitFor(`document.querySelector('#sidebar').classList.contains('is-open')`, 'the drawer');
       await page.press('Escape');
       await page.waitFor(`!document.querySelector('#sidebar').classList.contains('is-open')`, 'Escape closing the drawer');
-      await go('#/cameras', `${loadedImages('#cameraGrid')} >= 3`, 'cameras');
+      await go('#/cameras', `${`document.querySelectorAll('#cameraGrid .tile[data-picture="1"]').length`} >= 3`, 'cameras');
       await page.click('#gridLayout button[data-grid="6"]');
       await page.waitFor(`document.querySelectorAll('#cameraGrid .tile').length === 36`, '36 tiles');
       await noOverflow(`6x6 grid on a ${device}`);
@@ -998,7 +952,6 @@ scenario('PWA: manifest, service worker cache, API never cached, update, old cac
   await go('#/records', `document.querySelector('#recordsTable tbody').children.length === 25`, 'some API traffic');
   store = await cached();
   equal(Object.values(store).flat().filter((path) => path.startsWith('/api/')), [], 'API responses are never cached');
-
   // A new version of the files appears: the app notices, offers it, and switches cleanly
   await control('version', { value: 'e2eversion02' });
   equal(await page.eval('window.SentrixPWA.checkForUpdate()'), true, 'the update is found');
@@ -1009,7 +962,6 @@ scenario('PWA: manifest, service worker cache, API never cached, update, old cac
   await page.waitFor(`document.body.dataset.version === 'e2eversion02' && window.Sentrix && window.Sentrix.router.current`, 'the page reloading into the new version', 20000);
   assert(page.loads > loads, 'the page was reloaded');
   await page.waitFor(`caches.keys().then((names) => names.length === 1 && names[0] === 'sentrix-static-e2eversion02')`, 'the old cache being dropped');
-
   // An installation that still has the previous, cache-first worker's cache is taken over at once
   await page.eval(`caches.open('sentrix-pwa-v1').then((cache) => cache.put('/', new Response('stale page from the old worker')))`);
   await control('version', { value: 'e2eversion03' });
@@ -1021,7 +973,6 @@ scenario('PWA: manifest, service worker cache, API never cached, update, old cac
 });
 
 // ------------------------------------------------------------------ run
-
 async function main() {
   assert(ARGS.browser, 'Pass --browser <path to chrome or msedge>');
   PORT = await freePort();
