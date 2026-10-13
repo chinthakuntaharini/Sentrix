@@ -118,7 +118,9 @@ class SentrixApp(QObject):
                 detections_table=self.settings.get('aws_dynamodb_detections_table', 'Sentrix-detections'),
                 watchlist_table=self.settings.get('aws_dynamodb_watchlist_table', 'Sentrix-watchlist'),
                 alerts_table=self.settings.get('aws_dynamodb_alerts_table', 'Sentrix-alerts'),
-                vehicles_table=self.settings.get('aws_dynamodb_vehicles_table', 'sentrix-vehicles')
+                vehicles_table=self.settings.get('aws_dynamodb_vehicles_table', 'sentrix-vehicles'),
+                observations_table=self.settings.get('aws_dynamodb_observations_table', 'Sentrix-observations'),
+                events_table=self.settings.get('aws_dynamodb_events_table', 'Sentrix-events')
             )
             # Wire token auto-refresh
             self.db_manager.set_token_refresh_callback(self._refresh_tokens)
@@ -200,7 +202,8 @@ class SentrixApp(QObject):
             self.main_window = MainWindow(
                 auth_tokens=self.auth_tokens,
                 settings=self.settings,
-                db_manager=self.db_manager
+                db_manager=self.db_manager,
+                preloaded=self   # reuse the components loaded above instead of loading them twice
             )
 
             # Wire session expiry from LoginWindow

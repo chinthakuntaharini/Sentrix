@@ -1,411 +1,1200 @@
 /**
- * Sentrix PWA Main Application Controller - Mobile Optimized
+ * Sentrix dashboard pages: Overview, Vehicle Records, Vehicle History,
+ * Watchlist & Alerts, the system part of Cameras & System, sign-in, notices for
+ * new detections, and start-up.
+ *
+ * Everything shown comes from the backend. Searching, sorting, paging, the
+ * known-vehicle rule and all figures are computed there; this file only asks
+ * for them and puts the answers on the page (as text, never as HTML).
  */
+(function () {
+  'use strict';
 
-let allVehicles = [];
-let previousPlatesSet = new Set();
-let activeFilter = 'ALL';
-let activeSearchQuery = '';
-let isFirstLoad = true;
+  var S = window.Sentrix;
+  var el = S.el;
+  var PWA = window.SentrixPWA;
+  var DASH = '—';
 
-document.addEventListener('DOMContentLoaded', () => {
-  initNavigation();
-  initSearch();
-  initFilterChips();
-  initSoundToggle();
-  startLiveFeedPolling();
-  loadAnalyticsData();
-  loadWatchlistData();
-});
+  // ------------------------------------------------------------------ small shared pieces
 
-// Mobile Bottom Nav & Desktop Tabs
-function initNavigation() {
-  const navItems = document.querySelectorAll('.bottom-nav .nav-item, .desktop-nav .tab-btn');
-
-  navItems.forEach(btn => {
-    btn.addEventListener('click', () => {
-      triggerHaptic(15);
-      const targetTab = btn.dataset.tab;
-      switchTab(targetTab);
-    });
-  });
-}
-
-function switchTab(targetTab) {
-  document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
-  document.querySelectorAll('.bottom-nav .nav-item, .desktop-nav .tab-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.tab === targetTab);
-  });
-
-  const targetContent = document.getElementById(`tab-${targetTab}`);
-  if (targetContent) {
-    targetContent.classList.add('active');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  function hasPlate(row) {
+    return !!S.normalisePlate(row.plate_number) && row.plate_number !== 'NO PLATE';
   }
-
-  if (targetTab === 'analytics') {
-    loadAnalyticsData();
-  } else if (targetTab === 'watchlist') {
-    loadWatchlistData();
+  function goHistory(plate) { S.router.go('history', { plate: S.normalisePlate(plate) }); }
+  function cameraText(row) {
+    return row.has_camera === false ? DASH : (row.camera_source || DASH);
   }
-}
-
-// Search Input
-function initSearch() {
-  const searchInput = document.getElementById('searchInput');
-  if (searchInput) {
-    searchInput.addEventListener('input', (e) => {
-      activeSearchQuery = e.target.value.trim().toUpperCase();
-      renderFeedCards();
+  function confidenceText(row) {
+    return row.has_plate_confidence === false ? DASH : S.fmt.percent(row.plate_confidence);
+  }
+  function stateText(row) {
+    return !row.state_code || row.state_code === 'OTHER' || row.state_code === 'UNKNOWN' ? DASH : row.state_name;
+  }
+  function stampCell(value) {
+    if (!value) { return el('td', { text: DASH }); }
+    return el('td', { 'class': 'nowrap' }, S.fmt.time(value), el('span', { 'class': 'sub', text: S.fmt.date(value) }));
+  }
+  function facts(node, pairs) {
+    S.clear(node);
+    pairs.forEach(function (pair) {
+      if (pair[1] === null || pair[1] === undefined || pair[1] === '') { return; }
+      node.appendChild(el('dt', { text: pair[0] }));
+      node.appendChild(el('dd', {}, pair[1]));
     });
   }
-}
+  function limitNote() {
+    return S.data.limitReached
+      ? 'The load limit of ' + S.data.recordLimit + ' records is reached, so more may be stored than are shown.'
+      : '';
+  }
 
-// Horizontal Filter Chips
-function initFilterChips() {
-  const chips = document.querySelectorAll('.filter-chip');
-  chips.forEach(chip => {
-    chip.addEventListener('click', () => {
-      triggerHaptic(15);
-      chips.forEach(c => c.classList.remove('active'));
-      chip.classList.add('active');
-      activeFilter = chip.dataset.filter;
-      renderFeedCards();
-    });
-  });
-}
+  // ------------------------------------------------------------------ watchlist requests (used on two pages)
 
-// Sound Mute Toggle
-function initSoundToggle() {
-  const soundBtn = document.getElementById('soundToggleBtn');
-  if (soundBtn) {
-    soundBtn.addEventListener('click', () => {
-      triggerHaptic(15);
-      soundEnabled = !soundEnabled;
-      soundBtn.innerHTML = soundEnabled ? '🔊' : '🔇';
-      showToast(soundEnabled ? 'Audio alerts turned ON' : 'Audio alerts muted', 'info');
+  function removeFromWatchlist(entry) {
+    return S.api('/api/watchlist', { method: 'DELETE', params: { entry_id: entry.entry_id, plate: entry.plate_number } });
+  }
+
+  /** Ask for a reason, then add the plate. Resolves true when it was added. */
+  function askAndAddToWatchlist(plate) {
+    return new Promise(function (resolve) {
+      var reason = el('input', { type: 'text', 'class': 'input', maxLength: 200, autocomplete: 'off',
+        placeholder: 'Why is this vehicle flagged?' });
+      var error = el('p', { 'class': 'field-error', hidden: true, attrs: { role: 'alert' } });
+      var done = false;
+      function finish(value) { if (!done) { done = true; resolve(value); } }
+      S.dialog.open({
+        title: 'Add ' + plate + ' to the watchlist',
+        body: el('div', { 'class': 'form' },
+          el('label', { 'class': 'field' }, el('span', { 'class': 'field-label', text: 'Reason' }), reason,
+            el('span', { 'class': 'field-hint', text: 'Shown with every alert for this vehicle.' })),
+          error),
+        onClose: function () { finish(false); },
+        actions: [
+          { label: 'Cancel', run: S.dialog.close },
+          { label: 'Add to watchlist', kind: 'primary', submit: true, run: function () {
+            S.dialog.busy(true);
+            S.api('/api/watchlist', { method: 'POST', body: { plate_number: plate, reason: reason.value.trim() || 'Manual addition' } })
+              .then(function () {
+                finish(true);
+                S.dialog.close();
+                S.toast(plate + ' was added to the watchlist.', 'success');
+              }).catch(function (problem) {
+                S.dialog.busy(false);
+                error.textContent = problem.message;
+                error.hidden = false;
+              });
+          } }
+        ]
+      });
+      reason.focus();
     });
   }
-}
 
-// Live Feed Polling
-function startLiveFeedPolling() {
-  fetchLiveFeed();
-  setInterval(fetchLiveFeed, 3500);
-}
+  // =================================================================== Sign in
 
-async function fetchLiveFeed() {
-  try {
-    const res = await fetch('/api/live-feed');
-    const data = await res.json();
+  S.views.signin = {
+    show: function () {
+      S.$('signinError').hidden = true;
+      S.$('signinToken').value = '';
+      S.$('signinToken').focus();
+    }
+  };
 
-    if (data.status === 'success' && data.vehicles) {
-      allVehicles = data.vehicles;
-      
-      // Newly arrived cars
-      if (!isFirstLoad) {
-        data.vehicles.forEach(v => {
-          if (!previousPlatesSet.has(v.plate_number)) {
-            if (v.watchlist_hit) {
-              playVehicleChime(true);
-              showToast(`🚨 Watchlist Hit: ${v.plate_number}`, 'alert');
-            } else if (v.is_known) {
-              playVehicleChime(false);
-              showToast(`⭐️ 3-Day Known Regular: ${v.plate_number}`, 'known');
-            } else {
-              playVehicleChime(false);
-              showToast(`🚗 New Inbound: ${v.plate_number} (${v.state_name})`, 'info');
-            }
-          }
-        });
+  function bindSignin() {
+    S.$('signinForm').addEventListener('submit', function (event) {
+      event.preventDefault();
+      var input = S.$('signinToken');
+      var error = S.$('signinError');
+      var button = event.target.querySelector('button[type="submit"]');
+      if (!input.value) { error.textContent = 'Enter the access token.'; error.hidden = false; return; }
+      button.disabled = true;
+      S.api('/api/session', { method: 'POST', body: { token: input.value } }).then(function (body) {
+        input.value = '';
+        error.hidden = true;
+        S.access = body.access;
+        S.router.apply(true);
+      }).catch(function (problem) {
+        error.textContent = problem.message;
+        error.hidden = false;
+        input.select();
+      }).then(function () { button.disabled = false; });
+    });
+  }
+
+  // =================================================================== 1. Overview
+
+  var overview = { requestId: 0, signature: null };
+
+  function setKpi(id, value, text) {
+    var node = S.$(id);
+    var known = value !== null && value !== undefined;
+    node.textContent = known ? (text || S.fmt.number(value)) : (text || 'Unavailable');
+    node.classList.toggle('is-unknown', !known);
+  }
+
+  function renderCameraKpi(cameras) {
+    var note = S.$('kpiCamerasNote');
+    note.title = '';
+    if (!cameras || !cameras.available) {
+      setKpi('kpiCameras', null);
+      note.textContent = 'Only on the monitoring computer';
+      note.title = (cameras && cameras.reason) || '';
+    } else if (!cameras.total) {
+      setKpi('kpiCameras', 0);
+      note.textContent = 'No cameras configured';
+    } else if (!cameras.status_known) {
+      setKpi('kpiCameras', null, 'Unknown');
+      note.textContent = cameras.enabled + ' enabled · desktop app not running';
+      note.title = cameras.reason || '';
+    } else {
+      setKpi('kpiCameras', cameras.online, cameras.online + ' / ' + cameras.enabled);
+      note.textContent = cameras.offline ? cameras.offline + ' disconnected' : 'All connected';
+    }
+  }
+
+  function renderOverview(body) {
+    var signature = JSON.stringify([body.summary, body.recent, body.recent_alerts, body.hourly_density,
+      body.state_distribution, body.vehicle_types, body.cameras, body.database, body.demo]);
+    if (signature === overview.signature) { return; }
+    overview.signature = signature;
+
+    var summary = body.summary || {};
+    var unavailable = body.database.state === 'unavailable';
+    setKpi('kpiTotal', unavailable ? null : summary.total_detections);
+    setKpi('kpiPlates', unavailable ? null : summary.unique_plates);
+    setKpi('kpiKnown', unavailable ? null : summary.known_residents);
+    setKpi('kpiVisitors', unavailable ? null : summary.visitors);
+    setKpi('kpiAlerts', unavailable ? null : summary.watchlist_alerts);
+    var note = S.$('kpiTotalNote');
+    note.textContent = unavailable ? 'Database unavailable'
+      : body.demo ? 'Sample records'
+        : S.data.limitReached ? 'Load limit of ' + S.data.recordLimit + ' reached' : 'Records loaded';
+    note.title = limitNote();
+    renderCameraKpi(body.cameras);
+
+    // Recent activity
+    var table = S.$('recentTable');
+    var rows = S.clear(table.tBodies[0]);
+    (body.recent || []).forEach(function (record) {
+      var row = el('tr', {},
+        stampCell(record.timestamp),
+        el('td', {}, S.plate(record.plate_number)),
+        el('td', { text: S.vehicleText(record) }),
+        el('td', { text: cameraText(record) }),
+        el('td', { 'class': 'num', text: confidenceText(record) }),
+        el('td', {}, S.statusBadges(record)));
+      if (hasPlate(record)) { S.rowLink(row, function () { goHistory(record.plate_number); }); }
+      rows.appendChild(row);
+    });
+    var any = !!(body.recent && body.recent.length);
+    table.hidden = !any;
+    if (any) { S.state(S.$('recentState')); }
+    else if (unavailable) {
+      S.state(S.$('recentState'), 'error', 'No records to show', 'The database cannot be reached.');
+    } else {
+      S.state(S.$('recentState'), 'empty', 'No detections yet', 'Vehicles appear here as soon as they are recorded.');
+    }
+
+    // Recent watchlist alerts
+    var alerts = S.clear(S.$('overviewAlerts'));
+    (body.recent_alerts || []).forEach(function (record) {
+      alerts.appendChild(el('li', {},
+        el('a', { 'class': 'row-link', href: S.router.href('history', { plate: S.normalisePlate(record.plate_number) }) },
+          S.plate(record.plate_number),
+          el('span', { 'class': 'list-main' }, cameraText(record),
+            el('span', { 'class': 'sub', text: S.fmt.dateTime(record.timestamp) }))),
+        record.is_demo ? S.badge('Demo', 'warning') : null));
+    });
+    if (body.recent_alerts && body.recent_alerts.length) { S.state(S.$('overviewAlertsState')); }
+    else {
+      S.state(S.$('overviewAlertsState'), 'empty', unavailable ? 'Unavailable' : 'No watchlist alerts',
+        unavailable ? 'The database cannot be reached.' : 'No flagged vehicle appears in the loaded records.');
+    }
+
+    S.$('overviewPeak').textContent = summary.has_peak ? 'Busiest hour ' + summary.peak_hour : '';
+    S.charts.hourly(S.$('overviewHourly'), body.hourly_density);
+    S.charts.states(S.$('overviewStates'), body.state_distribution);
+    S.charts.types(S.$('overviewTypes'), body.vehicle_types);
+  }
+
+  function loadOverview() {
+    var id = ++overview.requestId;
+    S.api('/api/overview').then(function (body) {
+      if (id === overview.requestId) { renderOverview(body); }
+    }).catch(function (error) {
+      if (id !== overview.requestId || overview.signature !== null) { return; }   // keep what is shown
+      S.$('recentTable').hidden = true;
+      S.showError(S.$('recentState'), error, loadOverview);
+    });
+  }
+
+  S.views.overview = {
+    show: function (params, fresh) {
+      if (fresh) {
+        overview.signature = null;
+        S.$('recentTable').hidden = true;
+        S.loading(S.$('recentState'), 'Loading activity…');
+        S.state(S.$('overviewAlertsState'));
+        S.poll.every(10000, loadOverview);
       }
+      loadOverview();
+    },
+    hide: function () { overview.requestId++; },
+    refresh: loadOverview
+  };
 
-      previousPlatesSet = new Set(data.vehicles.map(v => v.plate_number));
-      isFirstLoad = false;
+  // =================================================================== 3. Vehicle Records
 
-      renderFeedCards();
-      populateDynamicStateChips();
+  var COLUMNS = {
+    vehicles: [
+      { key: 'plate_number', label: 'Plate', sort: 'asc' },
+      { key: 'vehicle_type', label: 'Vehicle', sort: 'asc' },
+      { key: 'state_name', label: 'State', sort: 'asc' },
+      { key: 'first_seen', label: 'First seen', sort: 'desc' },
+      { key: 'last_seen', label: 'Last seen', sort: 'desc' },
+      { key: 'last_camera', label: 'Last camera', sort: 'asc' },
+      { key: 'sightings', label: 'Detections', sort: 'desc', num: true },
+      { key: 'best_confidence', label: 'Best OCR confidence', sort: 'desc', num: true },
+      { key: 'status', label: 'Status' }
+    ],
+    detections: [
+      { key: 'timestamp', label: 'Time', sort: 'desc' },
+      { key: 'plate_number', label: 'Plate', sort: 'asc' },
+      { key: 'vehicle_type', label: 'Vehicle', sort: 'asc' },
+      { key: 'state_name', label: 'State', sort: 'asc' },
+      { key: 'camera_source', label: 'Camera', sort: 'asc' },
+      { key: 'plate_confidence', label: 'OCR confidence', sort: 'desc', num: true },
+      { key: 'status', label: 'Status' }
+    ]
+  };
+  var RECORD_FILTERS = ['q', 'type', 'state', 'camera', 'status'];
+  var records = { bound: false, requestId: 0, params: {}, rendered: false, debounce: null, facets: '' };
+
+  function recordRoute(changes, keepPage) {
+    var next = {};
+    Object.keys(records.params).forEach(function (key) { next[key] = records.params[key]; });
+    Object.keys(changes).forEach(function (key) { next[key] = changes[key]; });
+    if (!keepPage) { delete next.page; }
+    S.router.replace('records', next);
+  }
+
+  function fillSelect(select, options, selected, allLabel) {
+    S.clear(select).appendChild(el('option', { value: '', text: allLabel }));
+    var found = !selected;
+    options.forEach(function (option) {
+      if (option.value.toLowerCase() === String(selected || '').toLowerCase()) { found = true; selected = option.value; }
+      select.appendChild(el('option', { value: option.value, text: option.label }));
+    });
+    if (!found) { select.appendChild(el('option', { value: selected, text: selected })); }   // filter with no rows left
+    select.value = selected || '';
+  }
+
+  function renderRecordHead(body) {
+    var head = S.clear(S.$('recordsTable').tHead);
+    var row = el('tr');
+    COLUMNS[body.view].forEach(function (column) {
+      var th = el('th', { scope: 'col', 'class': column.num ? 'num' : null });
+      if (!column.sort) { th.textContent = column.label; row.appendChild(th); return; }
+      if (body.sort === column.key) { th.setAttribute('aria-sort', body.order === 'asc' ? 'ascending' : 'descending'); }
+      th.appendChild(el('button', { type: 'button', 'class': 'th-sort', text: column.label, title: 'Sort by ' + column.label.toLowerCase(),
+        on: { click: function () {
+          var order = body.sort === column.key ? (body.order === 'asc' ? 'desc' : 'asc') : column.sort;
+          recordRoute({ sort: column.key, order: order });
+        } } }));
+      row.appendChild(th);
+    });
+    head.appendChild(row);
+  }
+
+  function recordRow(view, item) {
+    var row;
+    if (view === 'detections') {
+      row = el('tr', {},
+        stampCell(item.timestamp),
+        el('td', {}, S.plate(item.plate_number)),
+        el('td', { text: S.vehicleText(item) }),
+        el('td', { text: stateText(item) }),
+        el('td', { text: cameraText(item) }),
+        el('td', { 'class': 'num', text: confidenceText(item) }),
+        el('td', {}, S.statusBadges(item)));
+    } else {
+      var others = (item.cameras || []).length - 1;
+      row = el('tr', {},
+        el('td', {}, S.plate(item.plate_number)),
+        el('td', { text: S.vehicleText(item) }),
+        el('td', { text: stateText(item) }),
+        stampCell(item.first_seen),
+        stampCell(item.last_seen),
+        el('td', {}, item.last_camera || DASH, others > 0 ? el('span', { 'class': 'sub', text: '+' + others + ' more' }) : null),
+        el('td', { 'class': 'num', text: S.fmt.number(item.sightings) }),
+        el('td', { 'class': 'num', text: S.fmt.percent(item.best_confidence) }),
+        el('td', {}, S.statusBadges(item)));
     }
-  } catch (err) {
-    console.warn('Live feed notice:', err);
+    if (hasPlate(item)) { S.rowLink(row, function () { goHistory(item.plate_number); }); }
+    return row;
   }
-}
 
-// Dynamically add state filter chips
-function populateDynamicStateChips() {
-  const container = document.getElementById('filterChipsBar');
-  if (!container) return;
-
-  const states = new Map();
-  allVehicles.forEach(v => {
-    if (v.state_code && v.state_code !== 'UNKNOWN' && v.state_code !== 'OTHER') {
-      states.set(v.state_code, v.state_name);
+  function renderRecords(body) {
+    records.rendered = true;
+    var facetSignature = JSON.stringify(body.facets) + '|' + ['type', 'state', 'camera'].map(function (key) {
+      return records.params[key] || '';
+    }).join('|');
+    if (facetSignature !== records.facets) {
+      records.facets = facetSignature;
+      fillSelect(S.$('recordType'), body.facets.types.map(function (type) {
+        return { value: type, label: S.fmt.title(type) };
+      }), records.params.type, 'All types');
+      fillSelect(S.$('recordState'), body.facets.states.map(function (state) {
+        return { value: state.code, label: state.name };
+      }), records.params.state, 'All states');
+      fillSelect(S.$('recordCamera'), body.facets.cameras.map(function (camera) {
+        return { value: camera, label: camera };
+      }), records.params.camera, 'All cameras');
     }
-  });
 
-  // Keep default chips and append state chips
-  const defaultChips = `
-    <button class="filter-chip ${activeFilter === 'ALL' ? 'active' : ''}" data-filter="ALL">All Vehicles</button>
-    <button class="filter-chip ${activeFilter === 'KNOWN' ? 'active' : ''}" data-filter="KNOWN">⭐️ Known Cars (3+ Days)</button>
-    <button class="filter-chip ${activeFilter === 'VISITOR' ? 'active' : ''}" data-filter="VISITOR">🚗 Visitors</button>
-    <button class="filter-chip ${activeFilter === 'WATCHLIST' ? 'active' : ''}" data-filter="WATCHLIST">🚨 Watchlist</button>
-  `;
+    renderRecordHead(body);
+    var table = S.$('recordsTable');
+    var rows = S.clear(table.tBodies[0]);
+    body.items.forEach(function (item) { rows.appendChild(recordRow(body.view, item)); });
+    table.hidden = !body.items.length;
 
-  let stateChipsHtml = '';
-  states.forEach((name, code) => {
-    const isAct = activeFilter === code ? 'active' : '';
-    stateChipsHtml += `<button class="filter-chip ${isAct}" data-filter="${code}">${code} · ${name}</button>`;
-  });
+    var noun = body.view === 'detections' ? 'detections' : 'vehicles';
+    var filtered = RECORD_FILTERS.some(function (key) { return !!records.params[key]; });
+    if (body.items.length) {
+      S.state(S.$('recordsState'));
+    } else if (filtered) {
+      S.state(S.$('recordsState'), 'empty', 'No matching ' + noun, 'Try a different search, or clear the filters.',
+        { label: 'Clear filters', run: function () { S.router.replace('records', { view: records.params.view }); } });
+    } else if (body.database.state === 'unavailable') {
+      S.state(S.$('recordsState'), 'error', 'No records to show', 'The database cannot be reached.');
+    } else {
+      S.state(S.$('recordsState'), 'empty', 'No vehicles recorded yet', 'Records appear here as soon as vehicles are detected.');
+    }
 
-  container.innerHTML = defaultChips + stateChipsHtml;
+    var start = (body.page - 1) * body.page_size;
+    var count = S.$('recordsCount');
+    count.textContent = body.total
+      ? (start + 1) + '–' + (start + body.items.length) + ' of ' + S.fmt.number(body.total) + ' ' + noun
+      : '';
+    count.title = limitNote();
+    if (S.data.limitReached && body.total) { count.textContent += ' · load limit reached'; }
 
-  // Re-bind click events
-  initFilterChips();
-}
-
-// Render Feed Cards
-function renderFeedCards() {
-  const container = document.getElementById('liveFeedGrid');
-  if (!container) return;
-
-  let filtered = allVehicles;
-
-  // Filter chips logic
-  if (activeFilter === 'KNOWN') {
-    filtered = filtered.filter(v => v.is_known);
-  } else if (activeFilter === 'VISITOR') {
-    filtered = filtered.filter(v => !v.is_known);
-  } else if (activeFilter === 'WATCHLIST') {
-    filtered = filtered.filter(v => v.watchlist_hit);
-  } else if (activeFilter !== 'ALL') {
-    // Specific state code
-    filtered = filtered.filter(v => v.state_code === activeFilter);
+    var pager = S.clear(S.$('recordsPager'));
+    if (body.pages > 1) {
+      pager.append(
+        el('button', { type: 'button', 'class': 'icon-btn', disabled: body.page <= 1, attrs: { 'aria-label': 'Previous page' },
+          on: { click: function () { recordRoute({ page: body.page - 1 }, true); } } }, S.icon('prev')),
+        el('span', { text: 'Page ' + body.page + ' of ' + body.pages }),
+        el('button', { type: 'button', 'class': 'icon-btn', disabled: body.page >= body.pages, attrs: { 'aria-label': 'Next page' },
+          on: { click: function () { recordRoute({ page: body.page + 1 }, true); } } }, S.icon('next')));
+    }
   }
 
-  // Search filter
-  if (activeSearchQuery) {
-    filtered = filtered.filter(v => 
-      v.plate_number.toUpperCase().includes(activeSearchQuery) ||
-      (v.make && v.make.toUpperCase().includes(activeSearchQuery)) ||
-      (v.model && v.model.toUpperCase().includes(activeSearchQuery)) ||
-      (v.state_name && v.state_name.toUpperCase().includes(activeSearchQuery)) ||
-      (v.vehicle_type && v.vehicle_type.toUpperCase().includes(activeSearchQuery))
-    );
+  function loadRecords() {
+    var id = ++records.requestId;
+    var p = records.params;
+    S.api('/api/records', { params: {
+      view: p.view === 'detections' ? 'detections' : 'vehicles', q: p.q, type: p.type, state: p.state, camera: p.camera,
+      status: p.status, sort: p.sort, order: p.order, page: p.page, page_size: 25
+    } }).then(function (body) {
+      if (id === records.requestId) { renderRecords(body); }
+    }).catch(function (error) {
+      if (id !== records.requestId || records.rendered) { return; }
+      S.$('recordsTable').hidden = true;
+      S.showError(S.$('recordsState'), error, loadRecords);
+    });
   }
 
-  if (filtered.length === 0) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <div class="empty-icon">🚗</div>
-        <p>No vehicles match the selected filter.</p>
-      </div>
-    `;
-    return;
-  }
-
-  let html = '';
-  filtered.forEach(v => {
-    const relativeTime = getRelativeTime(v.timestamp);
-    const knownClass = v.is_known ? 'is-known-car' : '';
-    const alertClass = v.watchlist_hit ? 'is-watchlist-hit' : '';
-
-    html += `
-      <div class="vehicle-card ${knownClass} ${alertClass}" onclick="openVehicleModal('${v.plate_number}')">
-        <div class="card-top">
-          <div class="plate-box">${v.plate_number}</div>
-          <div class="card-badges">
-            ${v.watchlist_hit ? '<span class="known-car-tag" style="background: #f43f5e; color: white;">🚨 Alert</span>' : ''}
-            ${v.is_known ? `<span class="known-car-tag">⭐️ ${v.streak_days}-Day Streak</span>` : '<span class="state-pill" style="color: #94a3b8;">Visitor</span>'}
-            <span class="state-pill" style="--state-color: ${v.state_color};">${v.state_code} · ${v.state_name}</span>
-          </div>
-        </div>
-
-        <div class="card-details">
-          <div class="detail-item">
-            <span class="detail-label">Vehicle</span>
-            <span class="detail-value">${v.make} ${v.model}</span>
-          </div>
-          <div class="detail-item">
-            <span class="detail-label">Type & Colour</span>
-            <span class="detail-value">${v.vehicle_type} (${v.color})</span>
-          </div>
-          <div class="detail-item">
-            <span class="detail-label">AI Match</span>
-            <span class="detail-value" style="color: #10b981;">${Math.round(v.plate_confidence * 100)}% Match</span>
-          </div>
-          <div class="detail-item">
-            <span class="detail-label">Gate / Source</span>
-            <span class="detail-value">${v.camera_source}</span>
-          </div>
-        </div>
-
-        <div class="card-footer">
-          <span>🕒 ${relativeTime}</span>
-          ${v.is_known ? `<span class="streak-indicator">🔥 ${v.streak_days} Days Regular</span>` : '<span style="color: var(--accent-cyan); font-weight: 600;">Details & Log →</span>'}
-        </div>
-      </div>
-    `;
-  });
-
-  container.innerHTML = html;
-}
-
-// Relative time formatting
-function getRelativeTime(isoStr) {
-  if (!isoStr) return 'Just now';
-  try {
-    const dt = new Date(isoStr);
-    const now = new Date();
-    const diffSec = Math.floor((now - dt) / 1000);
-
-    if (diffSec < 60) return 'Just now';
-    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-    return dt.toLocaleDateString([], { month: 'short', day: 'numeric' });
-  } catch (e) {
-    return 'Recent';
-  }
-}
-
-// Open Bottom Sheet Modal
-async function openVehicleModal(plate) {
-  triggerHaptic(15);
-  const modal = document.getElementById('vehicleModal');
-  const content = document.getElementById('modalContent');
-  if (!modal || !content) return;
-
-  content.innerHTML = '<div class="empty-state"><p>Loading vehicle profile & streak history...</p></div>';
-  modal.classList.add('active');
-
-  try {
-    const res = await fetch(`/api/vehicle/${plate}`);
-    const data = await res.json();
-
-    if (data.status === 'success') {
-      const v = data;
-      const state = v.state || {};
-      const analysis = v.analysis || {};
-      const history = v.history || [];
-
-      let historyHtml = '';
-      if (history.length > 0) {
-        historyHtml = `
-          <div style="margin-top: 14px;">
-            <h4 style="font-size: 0.78rem; color: #94a3b8; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.5px;">Recent Entry History</h4>
-            <div style="display: flex; flex-direction: column; gap: 6px; max-height: 160px; overflow-y: auto;">
-        `;
-        history.forEach(h => {
-          historyHtml += `
-            <div style="background: rgba(255, 255, 255, 0.04); padding: 8px 12px; border-radius: 8px; display: flex; justify-content: space-between; font-size: 0.78rem;">
-              <span>🕒 ${new Date(h.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${new Date(h.timestamp).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>
-              <span style="color: var(--accent-cyan); font-weight: 600;">${h.camera_source || 'Gate Cam'}</span>
-            </div>
-          `;
-        });
-        historyHtml += '</div></div>';
+  function syncRecordControls() {
+    var p = records.params;
+    var search = S.$('recordSearch');
+    if (document.activeElement !== search) { search.value = p.q || ''; }
+    S.$('recordStatus').value = p.status || '';
+    ['recordType', 'recordState', 'recordCamera'].forEach(function (id, index) {
+      var value = p[['type', 'state', 'camera'][index]] || '';
+      var select = S.$(id);
+      if (select.value !== value) {
+        if (!Array.prototype.some.call(select.options, function (option) { return option.value === value; })) {
+          select.appendChild(el('option', { value: value, text: value }));
+        }
+        select.value = value;
       }
-
-      content.innerHTML = `
-        <div style="margin-bottom: 12px; text-align: center;">
-          <div class="plate-box" style="font-size: 1.35rem; padding: 5px 12px 5px 36px;">${v.plate_number}</div>
-        </div>
-
-        <div style="display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-bottom: 14px;">
-          <span class="state-pill" style="--state-color: ${state.color || '#00f2fe'}; font-size: 0.75rem; padding: 3px 9px;">
-            ${state.code} · ${state.name}
-          </span>
-          ${analysis.is_known ? '<span class="known-car-tag" style="font-size: 0.75rem;">⭐️ 3-Day Consecutive Known Regular</span>' : '<span class="state-pill" style="color: #94a3b8;">Visitor Entry</span>'}
-        </div>
-
-        <div class="card-details" style="grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px;">
-          <div class="detail-item">
-            <span class="detail-label">Active Streak</span>
-            <span class="detail-value" style="color: #f59e0b; font-size: 0.95rem;">🔥 ${analysis.streak_days || 1} Consecutive Days</span>
-          </div>
-          <div class="detail-item">
-            <span class="detail-label">Distinct Days Visited</span>
-            <span class="detail-value">${analysis.total_distinct_days || 1} Days</span>
-          </div>
-          <div class="detail-item">
-            <span class="detail-label">Total Entries Recorded</span>
-            <span class="detail-value">${analysis.total_visits || 1} Times</span>
-          </div>
-          <div class="detail-item">
-            <span class="detail-label">Loyalty Status</span>
-            <span class="detail-value" style="color: ${analysis.is_known ? '#10b981' : '#94a3b8'};">${analysis.tier || 'Visitor'}</span>
-          </div>
-        </div>
-
-        ${historyHtml}
-
-        <div style="margin-top: 18px; display: flex; gap: 8px;">
-          <button onclick="addPlateToWatchlist('${v.plate_number}')" style="flex: 1; background: rgba(244, 63, 94, 0.15); border: 1px solid rgba(244, 63, 94, 0.4); color: #f43f5e; font-weight: 700; padding: 11px; border-radius: 10px; cursor: pointer;">
-            🚨 Flag in Watchlist
-          </button>
-        </div>
-      `;
-    }
-  } catch (e) {
-    content.innerHTML = '<div class="empty-state"><p>Error loading details.</p></div>';
+    });
+    var view = p.view === 'detections' ? 'detections' : 'vehicles';
+    document.querySelectorAll('#recordView button').forEach(function (button) {
+      button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    });
   }
-}
 
-function closeVehicleModal() {
-  triggerHaptic(10);
-  const modal = document.getElementById('vehicleModal');
-  if (modal) modal.classList.remove('active');
-}
+  function bindRecords() {
+    if (records.bound) { return; }
+    records.bound = true;
+    S.$('recordSearch').addEventListener('input', function (event) {
+      window.clearTimeout(records.debounce);
+      var value = event.target.value.trim();
+      records.debounce = window.setTimeout(function () { recordRoute({ q: value }); }, 300);
+    });
+    S.$('recordFilters').addEventListener('submit', function (event) {
+      event.preventDefault();
+      window.clearTimeout(records.debounce);
+      recordRoute({ q: S.$('recordSearch').value.trim() });
+    });
+    [['recordType', 'type'], ['recordState', 'state'], ['recordCamera', 'camera'], ['recordStatus', 'status']].forEach(function (pair) {
+      S.$(pair[0]).addEventListener('change', function (event) {
+        var change = {};
+        change[pair[1]] = event.target.value;
+        recordRoute(change);
+      });
+    });
+    S.$('recordView').addEventListener('click', function (event) {
+      var button = event.target.closest('button[data-view]');
+      if (button) { recordRoute({ view: button.dataset.view, sort: '', order: '' }); }     // sort keys differ per view
+    });
+    S.$('recordReset').addEventListener('click', function () {
+      window.clearTimeout(records.debounce);
+      S.$('recordSearch').value = '';
+      S.router.replace('records', {});
+    });
+    S.$('recordsAuto').addEventListener('change', function (event) { S.prefs.set('recordsAuto', event.target.checked); });
+  }
 
-// Watchlist API
-async function loadWatchlistData() {
-  const container = document.getElementById('watchlistContainer');
-  if (!container) return;
+  S.views.records = {
+    show: function (params, fresh) {
+      bindRecords();
+      records.params = params;
+      if (fresh) {
+        records.rendered = false;
+        records.facets = '';
+        S.$('recordsAuto').checked = S.prefs.get('recordsAuto', true) !== false;
+        S.$('recordsTable').hidden = true;
+        S.loading(S.$('recordsState'), 'Loading records…');
+        S.poll.every(15000, function () { if (S.$('recordsAuto').checked) { loadRecords(); } });
+      }
+      syncRecordControls();
+      loadRecords();
+    },
+    hide: function () { records.requestId++; window.clearTimeout(records.debounce); },
+    refresh: function () { if (S.$('recordsAuto').checked) { loadRecords(); } }
+  };
 
-  try {
-    const res = await fetch('/api/watchlist');
-    const data = await res.json();
-    const list = data.watchlist || [];
+  // =================================================================== 4. Vehicle History
 
-    if (list.length === 0) {
-      container.innerHTML = '<div class="empty-state"><p>No vehicles flagged in watchlist.</p></div>';
+  var IDENTITY = {
+    confirmed: { label: 'Confirmed plate', kind: 'success', css: 'tl-confirmed',
+      title: 'The number plate was read reliably on this sighting.' },
+    plate_match: { label: 'Plate text match', kind: 'neutral', css: '',
+      title: 'A detection record with this plate text. How reliably the plate was read is not recorded.' },
+    probable: { label: 'Not confirmed', kind: 'warning', css: 'tl-unconfirmed',
+      title: 'Linked to this vehicle by appearance and timing, not by a reliable plate reading.' },
+    unresolved: { label: 'Not confirmed', kind: 'warning', css: 'tl-unconfirmed',
+      title: 'The vehicle could not be identified with confidence on this sighting.' }
+  };
+  var BASIS = {
+    line: 'the vehicle crossed the line configured for this camera',
+    polygon: 'the vehicle moved into the zone configured for this camera',
+    camera_role: 'the role of this camera only (no line or zone is configured), so confidence is lower'
+  };
+  var history = { bound: false, requestId: 0, params: {}, cameras: '' };
+
+  function openSnapshot(url, caption) {
+    var picture = el('img', { src: url, alt: caption });
+    S.dialog.open({ title: 'Snapshot', wide: true, body: el('figure', {}, picture, el('figcaption', { 'class': 'muted', text: caption })),
+      actions: [{ label: 'Close', run: S.dialog.close }] });
+  }
+
+  function evidenceNode(entry, access) {
+    if (entry.evidence_url && access) {
+      var caption = (entry.camera_name || 'Camera') + ' · ' + S.fmt.dateTime(entry.timestamp);
+      return el('button', { type: 'button', 'class': 'tl-evidence', attrs: { 'aria-label': 'Open snapshot from ' + caption },
+        on: { click: function () { openSnapshot(entry.evidence_url, caption); } } },
+        el('img', { src: entry.evidence_url, alt: '', loading: 'lazy' }));
+    }
+    if (entry.evidence_url || entry.evidence_stored_locally) {
+      return el('div', { 'class': 'tl-meta muted', text: 'A snapshot is kept on the monitoring computer.' });
+    }
+    return null;
+  }
+
+  function timelineItem(entry, access) {
+    var body = el('div', { 'class': 'tl-body' });
+    var title = el('div', { 'class': 'tl-title' }, entry.label,
+      entry.camera_name ? el('span', { 'class': 'camera', text: entry.camera_name }) : null);
+    var css = '';
+
+    if (entry.kind === 'event') {
+      css = 'tl-event';
+      title.appendChild(S.badge('Recorded event', 'accent'));
+      body.appendChild(title);
+      var why = [];
+      if (BASIS[entry.basis]) { why.push('Based on ' + BASIS[entry.basis] + '.'); }
+      if (entry.confidence !== null && entry.confidence !== undefined) { why.push('Confidence ' + S.fmt.percent(entry.confidence) + '.'); }
+      if (entry.message) { body.appendChild(el('div', { 'class': 'tl-meta', text: entry.message })); }
+      if (why.length) { body.appendChild(el('div', { 'class': 'tl-meta', text: why.join(' ') })); }
+    } else {
+      var identity = IDENTITY[entry.identity] || IDENTITY.unresolved;
+      css = identity.css;
+      var badge = S.badge(identity.label, identity.kind);
+      badge.title = identity.title;
+      title.appendChild(badge);
+      body.appendChild(title);
+
+      var read = [];
+      if (entry.plate_display) { read.push('Plate ' + entry.plate_display); }
+      if (entry.plate_raw && S.normalisePlate(entry.plate_raw) !== S.normalisePlate(entry.plate_display)) {
+        read.push('read by OCR as “' + entry.plate_raw + '”');
+      }
+      if (entry.ocr_confidence !== null && entry.ocr_confidence !== undefined) {
+        read.push('OCR confidence ' + S.fmt.percent(entry.ocr_confidence));
+      }
+      if (entry.ocr_engine) { read.push(entry.ocr_engine); }
+      if (read.length) { body.appendChild(el('div', { 'class': 'tl-meta', text: read.join(' · ') })); }
+
+      var vehicle = S.vehicleText(entry);
+      var seen = [];
+      if (vehicle !== DASH) { seen.push(vehicle); }
+      if (entry.detection_confidence) { seen.push('vehicle detection ' + S.fmt.percent(entry.detection_confidence)); }
+      if (entry.identity_confidence && entry.identity !== 'plate_match') {
+        seen.push('identity match ' + S.fmt.percent(entry.identity_confidence));
+      }
+      if (seen.length) { body.appendChild(el('div', { 'class': 'tl-meta', text: seen.join(' · ') })); }
+
+      if (entry.readings && entry.readings.length) {
+        body.appendChild(el('details', { 'class': 'readings' },
+          el('summary', { text: entry.readings.length + ' original OCR reading' + (entry.readings.length === 1 ? '' : 's') }),
+          el('ul', {}, entry.readings.map(function (reading) {
+            return el('li', { text: (reading.text || DASH) + '  ' + S.fmt.percent(reading.confidence) +
+              (reading.engine ? '  ' + reading.engine : '') });
+          }))));
+      }
+    }
+    if (entry.is_demo) { title.appendChild(S.badge('Demo', 'warning')); }
+    var evidence = evidenceNode(entry, access);
+    if (evidence) { body.appendChild(evidence); }
+
+    return el('li', { 'class': css },
+      el('div', { 'class': 'tl-time' }, S.fmt.time(entry.timestamp), el('span', { 'class': 'sub', text: S.fmt.date(entry.timestamp) })),
+      el('div', { 'class': 'tl-rail' }, el('span', { 'class': 'tl-dot' })),
+      body);
+  }
+
+  function fact(label, value) {
+    return el('div', {}, el('div', { 'class': 'fact-label', text: label }), el('div', { 'class': 'fact-value', text: value }));
+  }
+
+  function renderHistorySummary(body) {
+    var summary = body.summary;
+    var analysis = body.analysis || {};
+    var state = body.state || {};
+    var panel = S.clear(S.$('historySummary'));
+    var plate = body.plate_display || body.plate_number;
+
+    var head = el('div', { 'class': 'summary-head' }, S.plate(plate, true));
+    if (state.code && state.code !== 'OTHER' && state.code !== 'UNKNOWN') { head.appendChild(S.badge(state.code + ' · ' + state.name, 'neutral')); }
+    head.appendChild(analysis.is_known ? S.badge('Known vehicle', 'success') : S.badge('Visitor', 'neutral'));
+    if (summary.on_watchlist) { head.appendChild(S.badge('On the watchlist', 'danger')); }
+    if (body.demo) { head.appendChild(S.badge('Demonstration data', 'warning')); }
+    head.appendChild(el('span', { 'class': 'spacer' }));
+
+    var action = el('button', { type: 'button', 'class': 'btn btn-sm ' + (summary.on_watchlist ? 'btn-danger' : 'btn-secondary'),
+      text: summary.on_watchlist ? 'Remove from watchlist' : 'Add to watchlist', disabled: !!body.demo,
+      title: body.demo ? 'Demonstration data cannot be changed.' : null });
+    action.addEventListener('click', function () {
+      if (summary.on_watchlist) {
+        S.dialog.confirm({ title: 'Remove from watchlist', message: 'Stop flagging ' + plate + '? No further alerts are raised for it.',
+          confirmLabel: 'Remove', danger: true }).then(function (confirmed) {
+          if (!confirmed) { return; }
+          removeFromWatchlist({ plate_number: body.plate_number }).then(function () {
+            S.toast(plate + ' was removed from the watchlist.', 'success');
+            loadHistory();
+          }).catch(function (problem) { S.toast('Could not remove ' + plate + ': ' + problem.message, 'alert'); });
+        });
+      } else {
+        askAndAddToWatchlist(body.plate_number).then(function (added) { if (added) { loadHistory(); } });
+      }
+    });
+    head.appendChild(action);
+    panel.appendChild(head);
+
+    if (summary.on_watchlist && summary.watchlist_reason) {
+      panel.appendChild(el('p', { 'class': 'tl-meta', text: 'Watchlist reason: ' + summary.watchlist_reason }));
+    }
+
+    panel.appendChild(el('div', { 'class': 'summary-facts' },
+      fact('First seen', S.fmt.dateTime(summary.first_seen)),
+      fact('Last seen', S.fmt.dateTime(summary.last_seen)),
+      fact('Days recorded', S.fmt.number(analysis.total_distinct_days)),
+      fact('Longest run of days', S.fmt.number(analysis.streak_days)),
+      fact('Classification', analysis.tier || DASH),
+      fact('Shown below', summary.observations + (summary.observations === 1 ? ' sighting' : ' sightings') +
+        (summary.events ? ', ' + summary.events + (summary.events === 1 ? ' event' : ' events') : ''))));
+
+    if (summary.camera_sequence && summary.camera_sequence.length) {
+      var sequence = el('div', { 'class': 'sequence' }, el('span', { 'class': 'muted', text: 'Seen by' }));
+      summary.camera_sequence.forEach(function (name, index) {
+        if (index) { sequence.appendChild(S.icon('next')); }
+        sequence.appendChild(el('strong', { text: name }));
+      });
+      sequence.appendChild(el('span', { 'class': 'sequence-note', text:
+        'The order in which cameras recorded this vehicle. It is not the route the vehicle drove: ' +
+        'what happened between two sightings is not known.' }));
+      panel.appendChild(sequence);
+    }
+
+    var sources = [];
+    if (body.sources.local) { sources.push('the local history of the monitoring computer'); }
+    if (body.sources.cloud) { sources.push('cloud copies of camera observations'); }
+    if (body.sources.detections) { sources.push(body.demo ? 'demonstration records' : 'detection records'); }
+    var notes = [];
+    if (sources.length) { notes.push('Sources: ' + sources.join(', ') + '.'); }
+    if (summary.filtered) {
+      notes.push('Filters are applied: ' + (summary.observations + summary.events) + ' of ' +
+        summary.matching_before_filters + ' entries are shown.');
+    }
+    if (limitNote() && body.sources.detections) { notes.push(limitNote()); }
+    if (notes.length) { panel.appendChild(el('p', { 'class': 'sequence-note', text: notes.join(' ') })); }
+  }
+
+  function renderHistory(body) {
+    var signature = JSON.stringify(body.cameras);
+    if (signature !== history.cameras) {
+      history.cameras = signature;
+      fillSelect(S.$('historyCamera'), body.cameras.map(function (camera) { return { value: camera, label: camera }; }),
+        history.params.camera, 'All cameras');
+    }
+
+    var result = S.$('historyResult');
+    var state = S.$('historyState');
+    if (!body.found) {
+      result.hidden = true;
+      var unavailable = body.database.state === 'unavailable';
+      S.state(state, unavailable ? 'error' : 'empty',
+        unavailable ? 'The database cannot be reached' : 'No records for ' + body.plate_number,
+        unavailable ? 'This vehicle cannot be looked up right now.'
+          : 'This number plate does not appear in the loaded records.' + (limitNote() ? ' ' + limitNote() : ''));
+      if (body.suggestions && body.suggestions.length) {
+        state.appendChild(el('span', { text: 'Similar plates that were recorded:' }));
+        state.appendChild(el('div', { 'class': 'suggestions' }, body.suggestions.map(function (plate) {
+          return el('button', { type: 'button', 'class': 'btn btn-secondary btn-sm', text: plate,
+            on: { click: function () { goHistory(plate); } } });
+        })));
+      }
       return;
     }
 
-    let html = '';
-    list.forEach(w => {
-      html += `
-        <div class="stat-card" style="margin-bottom: 10px; --card-accent: #f43f5e;">
-          <div style="display: flex; justify-content: space-between; align-items: center;">
-            <div class="plate-box">${w.plate_number}</div>
-            <span class="state-pill" style="color: #f43f5e; border-color: rgba(244, 63, 94, 0.3);">🚨 Flagged</span>
-          </div>
-          <p style="margin-top: 8px; font-size: 0.8rem; color: #f87171;">Reason: ${w.reason || 'Security Restriction'}</p>
-        </div>
-      `;
-    });
-    container.innerHTML = html;
-  } catch (e) {}
-}
+    S.state(state);
+    result.hidden = false;
+    renderHistorySummary(body);
 
-async function addPlateToWatchlist(plate) {
-  triggerHaptic(20);
-  const reason = prompt(`Enter reason for flagging vehicle ${plate}:`, 'Security / Parking Rule');
-  if (!reason) return;
-
-  try {
-    const res = await fetch('/api/watchlist', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ plate_number: plate, reason })
-    });
-    const data = await res.json();
-    if (data.status === 'success') {
-      showToast(`Flagged ${plate} in Watchlist!`, 'alert');
-      closeVehicleModal();
-      loadWatchlistData();
-      fetchLiveFeed();
+    var timeline = S.clear(S.$('historyTimeline'));
+    if (body.timeline.length) {
+      body.timeline.forEach(function (entry) { timeline.appendChild(timelineItem(entry, body.evidence_access)); });
+    } else {
+      timeline.appendChild(el('li', {}, el('div'), el('div'), el('div', { 'class': 'muted',
+        text: 'Nothing was recorded for this vehicle in the selected period or on the selected camera.' })));
     }
-  } catch (e) {
-    alert('Failed to add to watchlist');
+
+    var inferred = S.clear(S.$('historyInferredList'));
+    S.$('historyInferred').hidden = !body.inferred_matches.length;
+    body.inferred_matches.forEach(function (match) {
+      var places = match.observations.map(function (observation) {
+        return el('li', { 'class': 'tl-meta', text: S.fmt.dateTime(observation.timestamp) + ' · ' +
+          (observation.camera_name || 'Unknown camera') +
+          (observation.vehicle_type ? ' · ' + observation.vehicle_type : '') +
+          (observation.color ? ' · ' + observation.color : '') });
+      });
+      inferred.appendChild(el('div', { 'class': 'match' },
+        el('div', { 'class': 'match-head' },
+          match.other_plate ? S.plate(match.other_plate) : el('span', { 'class': 'plate plate-none', text: 'Plate not read' }),
+          S.badge('Possible match · ' + S.fmt.percent(match.confidence), 'warning'),
+          match.other_plate ? el('a', { 'class': 'link', href: S.router.href('history', { plate: S.normalisePlate(match.other_plate) }),
+            text: 'Open its history' }) : null),
+        el('ul', {}, places)));
+    });
   }
-}
+
+  function loadHistory() {
+    var p = history.params;
+    var plate = S.normalisePlate(p.plate);
+    var state = S.$('historyState');
+    if (!plate) {
+      history.requestId++;
+      S.$('historyResult').hidden = true;
+      S.state(state, 'empty', 'Look up a vehicle', 'Enter a number plate to see where and when it was recorded.');
+      return;
+    }
+    var id = ++history.requestId;
+    if (S.$('historyResult').hidden) { S.loading(state, 'Loading history…'); }
+    S.api('/api/history', { params: { plate: plate, from: S.fmt.fromLocalInput(p.from), to: S.fmt.fromLocalInput(p.to), camera: p.camera } })
+      .then(function (body) {
+        if (id === history.requestId) { renderHistory(body); }
+      }).catch(function (error) {
+        if (id !== history.requestId) { return; }
+        S.$('historyResult').hidden = true;
+        if (error.code === 'invalid_plate') { S.state(state, 'error', 'Check the number plate', error.message); }
+        else { S.showError(state, error, loadHistory); }
+      });
+  }
+
+  function plateHint() {
+    var value = S.$('historyPlate').value;
+    var hint = S.$('historyPlateHint');
+    var info = S.normalisePlate(value).length >= 2 && typeof window.parseLicensePlate === 'function'
+      ? window.parseLicensePlate(value) : null;
+    hint.textContent = info && info.code !== 'OTH' && info.code !== 'UNK' ? 'Registration: ' + info.name : '';
+  }
+
+  function historyRoute(replace) {
+    var params = { plate: S.normalisePlate(S.$('historyPlate').value), from: S.$('historyFrom').value,
+      to: S.$('historyTo').value, camera: S.$('historyCamera').value };
+    if (replace) { S.router.replace('history', params); } else { S.router.go('history', params); }
+  }
+
+  function bindHistory() {
+    if (history.bound) { return; }
+    history.bound = true;
+    S.$('historyForm').addEventListener('submit', function (event) {
+      event.preventDefault();
+      var plate = S.normalisePlate(S.$('historyPlate').value);
+      if (plate.length < 2) {
+        S.$('historyResult').hidden = true;
+        S.state(S.$('historyState'), 'error', 'Check the number plate', 'Enter at least 2 letters or digits.');
+        S.$('historyPlate').focus();
+        return;
+      }
+      if (plate !== S.normalisePlate(history.params.plate)) {       // another vehicle: its own cameras and period
+        S.$('historyCamera').value = '';
+        historyRoute(false);
+      } else {
+        historyRoute(true);
+      }
+    });
+    S.$('historyPlate').addEventListener('input', plateHint);
+    ['historyFrom', 'historyTo', 'historyCamera'].forEach(function (id) {
+      S.$(id).addEventListener('change', function () {
+        if (S.normalisePlate(history.params.plate)) { historyRoute(true); }
+      });
+    });
+  }
+
+  S.views.history = {
+    show: function (params, fresh) {
+      bindHistory();
+      var changedPlate = S.normalisePlate(params.plate) !== S.normalisePlate(history.params.plate);
+      history.params = params;
+      if (fresh || changedPlate) {
+        history.cameras = '';
+        S.$('historyResult').hidden = true;
+      }
+      var input = S.$('historyPlate');
+      if (document.activeElement !== input || fresh) { input.value = S.normalisePlate(params.plate); }
+      S.$('historyFrom').value = params.from || '';
+      S.$('historyTo').value = params.to || '';
+      var camera = S.$('historyCamera');
+      if (params.camera && !Array.prototype.some.call(camera.options, function (option) { return option.value === params.camera; })) {
+        camera.appendChild(el('option', { value: params.camera, text: params.camera }));
+      }
+      camera.value = params.camera || '';
+      plateHint();
+      loadHistory();
+      if (fresh && !params.plate) { input.focus(); }
+    },
+    hide: function () { history.requestId++; }
+  };
+
+  // =================================================================== 6. Watchlist and Alerts
+
+  var watch = { bound: false, requestId: 0, rendered: false, demo: false, demoNotice: false };
+
+  function renderWatchlist(body) {
+    watch.rendered = true;
+    watch.demo = !!body.demo;
+    var unavailable = body.database && body.database.state === 'unavailable';
+    var table = S.$('watchTable');
+    var rows = S.clear(table.tBodies[0]);
+    var list = body.watchlist || [];
+
+    list.forEach(function (entry) {
+      var remove = el('button', { type: 'button', 'class': 'btn btn-danger btn-sm', text: 'Remove', disabled: watch.demo,
+        title: watch.demo ? 'Demonstration data cannot be changed.' : null,
+        attrs: { 'aria-label': 'Remove ' + entry.plate_number + ' from the watchlist' } });
+      remove.addEventListener('click', function () {
+        S.dialog.confirm({ title: 'Remove from watchlist',
+          message: 'Stop flagging ' + entry.plate_number + '? No further alerts are raised for it.',
+          confirmLabel: 'Remove', danger: true }).then(function (confirmed) {
+          if (!confirmed) { return; }
+          remove.disabled = true;
+          removeFromWatchlist(entry).then(function () {
+            S.toast(entry.plate_number + ' was removed from the watchlist.', 'success');
+            loadWatchlist();
+          }).catch(function (problem) {
+            remove.disabled = false;
+            S.toast('Could not remove ' + entry.plate_number + ': ' + problem.message, 'alert');
+            loadWatchlist();
+          });
+        });
+      });
+      rows.appendChild(el('tr', {},
+        el('td', {}, el('a', { href: S.router.href('history', { plate: S.normalisePlate(entry.plate_number) }),
+          title: 'Open the history of ' + entry.plate_number }, S.plate(entry.plate_number)),
+          entry.is_demo ? [' ', S.badge('Demo', 'warning')] : null),
+        el('td', { text: entry.reason || DASH }),
+        el('td', { 'class': 'nowrap', text: S.fmt.date(entry.created_at) }),
+        el('td', { 'class': 'num', text: S.fmt.number(entry.sightings) }),
+        el('td', {}, entry.last_seen ? [S.fmt.dateTime(entry.last_seen),
+          entry.last_camera ? el('span', { 'class': 'sub', text: entry.last_camera }) : null] : 'Not seen'),
+        el('td', { 'class': 'actions' }, remove)));
+    });
+
+    table.hidden = !list.length;
+    S.$('watchlistCount').textContent = unavailable ? '' : list.length + (list.length === 1 ? ' vehicle' : ' vehicles');
+    if (unavailable) {
+      S.state(S.$('watchState'), 'error', 'The watchlist cannot be read',
+        'The database is unavailable. ' + (body.database.message || ''), { label: 'Try again', run: loadWatchlist });
+    } else if (!list.length) {
+      S.state(S.$('watchState'), 'empty', 'No vehicles on the watchlist',
+        'Add a number plate above to be alerted when it is recorded.');
+    } else {
+      S.state(S.$('watchState'));
+    }
+
+    S.$('watchAdd').disabled = watch.demo;
+    S.$('watchPlate').disabled = watch.demo;
+    S.$('watchReason').disabled = watch.demo;
+    if (watch.demo) {
+      S.$('watchError').textContent = 'Demonstration data is shown. Switch it off to change the real watchlist.';
+      S.$('watchError').hidden = false;
+      watch.demoNotice = true;
+    } else if (watch.demoNotice) {
+      S.$('watchError').hidden = true;
+      watch.demoNotice = false;
+    }
+  }
+
+  function renderAlerts(body) {
+    var list = S.clear(S.$('alertList'));
+    body.items.forEach(function (item) {
+      list.appendChild(el('li', {},
+        el('a', { 'class': 'row-link', href: S.router.href('history', { plate: S.normalisePlate(item.plate_number) }) },
+          S.plate(item.plate_number),
+          el('span', { 'class': 'list-main' }, cameraText(item),
+            el('span', { 'class': 'sub', text: S.fmt.dateTime(item.timestamp) }))),
+        item.watchlist_hit
+          ? S.badge('Alert raised', 'danger')
+          : el('span', { 'class': 'badge', text: 'No alert recorded',
+            title: 'This plate is on the watchlist now, but no alert was recorded for this sighting (for example because it was listed later).' })));
+    });
+    if (body.items.length) { S.state(S.$('alertState')); }
+    else if (body.database.state === 'unavailable') {
+      S.state(S.$('alertState'), 'error', 'Unavailable', 'The database cannot be reached.');
+    } else {
+      S.state(S.$('alertState'), 'empty', 'No sightings', 'No flagged vehicle appears in the loaded records.');
+    }
+  }
+
+  function loadWatchlist() {
+    var id = ++watch.requestId;
+    S.api('/api/watchlist').then(function (body) {
+      if (id === watch.requestId) { renderWatchlist(body); }
+    }).catch(function (error) {
+      if (id !== watch.requestId || watch.rendered) { return; }
+      S.$('watchTable').hidden = true;
+      S.showError(S.$('watchState'), error, loadWatchlist);
+    });
+    S.api('/api/records', { params: { view: 'detections', status: 'watchlist', page_size: 20 } }).then(function (body) {
+      if (id === watch.requestId) { renderAlerts(body); }
+    }).catch(function (error) {
+      if (id !== watch.requestId || S.$('alertList').children.length) { return; }
+      S.showError(S.$('alertState'), error, loadWatchlist);
+    });
+  }
+
+  function bindWatchlist() {
+    if (watch.bound) { return; }
+    watch.bound = true;
+    S.$('watchlistForm').addEventListener('submit', function (event) {
+      event.preventDefault();
+      var plateInput = S.$('watchPlate');
+      var error = S.$('watchError');
+      var plate = S.normalisePlate(plateInput.value);
+      var reason = S.$('watchReason').value.trim();
+      function fail(message) {
+        error.textContent = message;
+        error.hidden = false;
+        watch.demoNotice = false;
+      }
+      if (plate.length < 2 || plate.length > 12) {
+        fail('Enter a number plate of 2 to 12 letters and digits.');
+        plateInput.focus();
+        return;
+      }
+      error.hidden = true;
+      S.$('watchAdd').disabled = true;
+      S.api('/api/watchlist', { method: 'POST', body: { plate_number: plate, reason: reason || 'Manual addition' } }).then(function () {
+        plateInput.value = '';
+        S.$('watchReason').value = '';
+        S.toast(plate + ' was added to the watchlist.', 'success');
+        loadWatchlist();
+      }).catch(function (problem) {
+        fail(problem.message);
+      }).then(function () { S.$('watchAdd').disabled = watch.demo; });
+    });
+  }
+
+  S.views.watchlist = {
+    show: function (params, fresh) {
+      bindWatchlist();
+      if (fresh) {
+        watch.rendered = false;
+        S.$('watchTable').hidden = true;
+        S.$('watchError').hidden = true;
+        S.clear(S.$('alertList'));
+        S.loading(S.$('watchState'), 'Loading watchlist…');
+        S.loading(S.$('alertState'), 'Loading alerts…');
+        S.poll.every(20000, loadWatchlist);
+      }
+      loadWatchlist();
+    },
+    hide: function () { watch.requestId++; },
+    refresh: loadWatchlist
+  };
+
+  // =================================================================== 7. Cameras and System (system part)
+
+  var SOURCE_LABEL = { dynamodb: 'Amazon DynamoDB', local: 'Local history of this computer', demo: 'Demonstration data', none: 'None reachable' };
+  var STATE_BADGES = { connected: ['Connected', 'success'], local: ['Local fallback', 'warning'], unavailable: ['Unavailable', 'danger'] };
+  var system = { requestId: 0 };
+
+  function renderAccess() {
+    var access = S.access || {};
+    facts(S.$('systemAccess'), [
+      ['Access token', access.auth_required ? 'Required to open this dashboard' : 'Not set'],
+      ['Signed in', access.auth_required ? (access.authenticated ? 'Yes' : 'No') : 'Not needed'],
+      ['This device', access.local ? 'The monitoring computer' : 'Another device'],
+      ['Cameras and snapshots', access.can_use_cameras ? 'Available' : 'Not available on this device'],
+      [access.auth_required ? '' : 'Note', access.auth_required ? '' :
+        'Without a token, anyone who can reach this address can read the vehicle data and edit the watchlist. ' +
+        'Set SENTRIX_WEB_TOKEN on the server to require signing in.']
+    ]);
+    S.$('signOut').hidden = !access.authenticated;
+  }
+
+  function renderApp(version, cameras) {
+    var worker = 'serviceWorker' in navigator;
+    var engine = cameras && cameras.engine;
+    facts(S.$('systemApp'), [
+      ['Version', version || document.body.dataset.version],
+      ['Installed', PWA.isInstalled() ? 'Yes' : 'No, running in the browser'],
+      ['Works offline', worker ? (navigator.serviceWorker.controller ? 'The app opens offline; live data needs a connection'
+        : 'Ready after the next visit') : 'Not supported by this browser'],
+      ['Update', PWA.updateAvailable() ? 'A new version is ready' : 'Up to date'],
+      ['Camera engine', !cameras || !cameras.available ? 'Not available in this deployment'
+        : cameras.engine_running && engine
+          ? engine.cameras_online + ' of ' + engine.cameras_enabled + ' cameras online · ' +
+            Number(engine.ai_fps_total || 0).toFixed(1) + ' AI passes per second · CPU ' + Math.round(engine.cpu_percent || 0) + '%'
+          : 'Not running on this computer']
+    ]);
+    var install = S.$('installButton2');
+    install.disabled = PWA.isInstalled();
+    install.textContent = PWA.isInstalled() ? 'Installed' : 'Install app';
+  }
+
+  function loadSystem() {
+    var id = ++system.requestId;
+    S.api('/api/system').then(function (body) {
+      if (id !== system.requestId) { return; }
+      var db = body.database;
+      var badge = STATE_BADGES[db.state] || [db.state, 'neutral'];
+      var local = body.local_history;
+      facts(S.$('systemData'), [
+        ['Showing', S.prefs.get('demo', false) ? 'Demonstration data (sample vehicles)' : SOURCE_LABEL[db.source] || db.source],
+        ['Database', el('span', {}, S.badge(badge[0], badge[1]), db.message ? el('span', { 'class': 'sub muted', text: db.message }) : null)],
+        ['Cloud tables', db.mode === 'cloud' || db.source === 'dynamodb'
+          ? db.detections_table + ', ' + db.watchlist_table + ' (' + db.region + ')' : ''],
+        ['Records per load', 'Up to ' + db.record_limit + ' detections'],
+        ['Local history', local.available && local.stats
+          ? S.fmt.number(local.stats.vehicles) + ' vehicles · ' + S.fmt.number(local.stats.observations) +
+            ' observations · ' + S.fmt.number(local.stats.events) + ' events'
+          : 'Not present on this server'],
+        ['Runs on', body.deployment]
+      ]);
+      S.access = body.access;
+      renderAccess();
+      renderApp(body.version, body.cameras);
+    }).catch(function (error) {
+      if (id !== system.requestId) { return; }
+      facts(S.$('systemData'), [['Status', error.message]]);
+      renderAccess();
+      renderApp(null, null);
+    });
+  }
+
+  function syncPreferences() {
+    var sound = S.prefs.get('sound', true) !== false;
+    S.$('demoToggle').checked = !!S.prefs.get('demo', false);
+    S.$('prefSound').checked = sound;
+    S.$('prefKnown').checked = S.prefs.get('announceKnown', true) !== false;
+    S.$('prefAll').checked = S.prefs.get('announceAll', true) !== false;
+    var button = S.$('soundButton');
+    button.setAttribute('aria-pressed', String(sound));
+    button.setAttribute('aria-label', sound ? 'Alert sound is on' : 'Alert sound is off');
+    button.title = sound ? 'Alert sound is on' : 'Alert sound is off';
+    S.$('soundIcon').setAttribute('href', sound ? '#i-bell' : '#i-bell-off');
+  }
+
+  S.views.settings = {
+    show: function (params, fresh) {
+      syncPreferences();
+      S.cameraAdmin.show(fresh);
+      if (fresh) { loadSystem(); }
+    },
+    hide: function () {
+      system.requestId++;
+      S.cameraAdmin.hide();
+    }
+  };
+
+  // =================================================================== notices for new detections
+
+  var notifier = { seen: null, key: '', newest: 0, skipped: 0 };
+
+  function announce(fresh) {
+    if (!fresh.length) { return; }
+    var alerts = fresh.filter(function (v) { return v.watchlist_hit; });
+    var known = S.prefs.get('announceKnown', true) !== false
+      ? fresh.filter(function (v) { return !v.watchlist_hit && v.is_known; }) : [];
+    var others = S.prefs.get('announceAll', true) !== false
+      ? fresh.filter(function (v) { return !v.watchlist_hit && !v.is_known; }) : [];
+
+    function tell(list, prefix, kind, more) {
+      list.slice(0, 2).forEach(function (v) {
+        S.toast(prefix + ': ' + v.plate_number + (cameraText(v) !== DASH ? ' at ' + cameraText(v) : ''), kind);
+      });
+      if (list.length > 2) { S.toast((list.length - 2) + ' more ' + more + '.', kind); }
+    }
+    tell(alerts, 'Watchlist alert', 'alert', 'watchlist alerts');
+    tell(known, 'Known vehicle', 'success', 'known vehicles');
+    tell(others, 'New vehicle', '', 'new vehicles');
+
+    if ((alerts.length || known.length || others.length) && S.prefs.get('sound', true) !== false) {
+      PWA.chime(alerts.length > 0);
+    }
+    if (alerts.length) { PWA.vibrate(200); }
+  }
+
+  function checkForNewDetections() {
+    if (document.hidden || S.auth.blocked() || S.router.current === 'signin') { return; }
+    // While the server is unreachable keep looking (this is what notices that it is back), but less often
+    if (S.isOffline() && ++notifier.skipped % 3 !== 0) { return; }
+    S.api('/api/live-feed', { params: { limit: 30 } }).then(function (body) {
+      var vehicles = body.vehicles || [];
+      var key = (body.demo ? 'demo' : 'real') + ':' + body.database.source;
+      var newest = vehicles.reduce(function (latest, v) {
+        var time = Date.parse(v.timestamp);
+        return isNaN(time) ? latest : Math.max(latest, time);
+      }, 0);
+      // First look, or the data now comes from somewhere else: nothing counts as "new"
+      if (notifier.seen === null || notifier.key !== key) {
+        notifier.seen = {};
+        notifier.key = key;
+        notifier.newest = newest;
+        vehicles.forEach(function (v) { notifier.seen[v.detection_id] = true; });
+        return;
+      }
+      var fresh = vehicles.filter(function (v) {
+        return v.detection_id && !notifier.seen[v.detection_id] && hasPlate(v) && Date.parse(v.timestamp) > notifier.newest;
+      });
+      vehicles.forEach(function (v) { notifier.seen[v.detection_id] = true; });
+      notifier.newest = Math.max(notifier.newest, newest);
+      if (!fresh.length) { return; }
+      if (!body.demo) { announce(fresh.reverse()); }          // sample data is never announced as an event
+      var view = S.views[S.router.current];
+      if (view && view.refresh) { view.refresh(); }
+    }).catch(function () { /* the offline banner already reports connection problems */ });
+  }
+
+  // =================================================================== installation and updates
+
+  function showInstallHelp() {
+    var steps = PWA.isIOS()
+      ? ['Open this page in Safari.', 'Tap the Share button.', 'Choose “Add to Home Screen”, then “Add”.']
+      : ['Open the browser menu (or the install icon in the address bar).', 'Choose “Install app” or “Add to Home screen”.',
+        'Confirm. Sentrix then opens in its own window.'];
+    S.dialog.open({
+      title: 'Install Sentrix',
+      body: el('div', { 'class': 'form' },
+        el('ol', { 'class': 'steps' }, steps.map(function (step) { return el('li', {}, el('span', { text: step })); })),
+        el('p', { 'class': 'muted', text: 'Browsers only offer installation on a secure address (https) or on localhost.' })),
+      actions: [{ label: 'Close', kind: 'primary', run: S.dialog.close }]
+    });
+  }
+
+  function install() {
+    PWA.vibrate(15);
+    PWA.install().then(function (outcome) {
+      if (outcome === 'accepted') { S.toast('Sentrix was installed.', 'success'); }
+      else if (outcome === 'manual') { showInstallHelp(); }
+    });
+  }
+
+  function updatePwaUi() {
+    S.$('installButton').hidden = PWA.isInstalled() || !(PWA.canPrompt() || PWA.isIOS());
+    if (PWA.updateAvailable()) {
+      S.banner.set('update', 'info', 'A new version of Sentrix is ready.',
+        { label: 'Update now', run: function () { PWA.applyUpdate(); } });
+    }
+    if (S.router.current === 'settings') { renderApp(null, null); loadSystem(); }
+  }
+
+  // =================================================================== start-up
+
+  function bindShell() {
+    bindSignin();
+    S.$('soundButton').addEventListener('click', function () {
+      var on = S.prefs.get('sound', true) === false;
+      S.prefs.set('sound', on);
+      syncPreferences();
+      if (on) { PWA.chime(false); }
+      S.toast(on ? 'Alert sound is on.' : 'Alert sound is off.', '');
+    });
+    S.$('prefSound').addEventListener('change', function (event) { S.prefs.set('sound', event.target.checked); syncPreferences(); });
+    S.$('prefKnown').addEventListener('change', function (event) { S.prefs.set('announceKnown', event.target.checked); });
+    S.$('prefAll').addEventListener('change', function (event) { S.prefs.set('announceAll', event.target.checked); });
+    S.$('demoToggle').addEventListener('change', function (event) {
+      notifier.seen = null;
+      S.setDemo(event.target.checked);
+    });
+    S.$('installButton').addEventListener('click', install);
+    S.$('installButton2').addEventListener('click', install);
+    S.$('updateCheck').addEventListener('click', function (event) {
+      var button = event.currentTarget;
+      button.disabled = true;
+      PWA.checkForUpdate().then(function (ready) {
+        button.disabled = false;
+        if (ready) { updatePwaUi(); S.toast('A new version is ready. Choose “Update now” to switch to it.', ''); }
+        else { S.toast('This is the latest version.', 'success'); }
+      });
+    });
+    S.$('signOut').addEventListener('click', function () {
+      S.api('/api/session', { method: 'DELETE' }).then(function (body) {
+        S.access = body.access;
+        notifier.seen = null;
+        S.router.apply(true);
+      }).catch(function (error) { S.toast('Could not sign out: ' + error.message, 'alert'); });
+    });
+  }
+
+  function start() {
+    S.initShell();
+    bindShell();
+    syncPreferences();
+    PWA.onChange(updatePwaUi);
+    updatePwaUi();
+    S.auth.load().catch(function () { /* unreachable: each page reports it and offers a retry */ }).then(function () {
+      S.router.apply();
+      checkForNewDetections();
+      window.setInterval(checkForNewDetections, 5000);
+    });
+  }
+
+  start();
+})();

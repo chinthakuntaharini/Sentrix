@@ -41,6 +41,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._make_aws_db_tab(),      "AWS Cloud DB")
         tabs.addTab(self._make_cognito_tab(),     "AWS Cognito Auth")
         tabs.addTab(self._make_camera_tab(),      "Camera")
+        tabs.addTab(self._make_multicam_tab(),    "Multi-Camera")
         tabs.addTab(self._make_detection_tab(),   "Detection & AI")
         tabs.addTab(self._make_aws_process_tab(), "Cloud Storage & S3")
         tabs.addTab(self._make_ocr_tab(),         "OCR Providers")
@@ -231,6 +232,106 @@ class SettingsDialog(QDialog):
         return w
 
     # ------------------------------------------------------------------
+    # Tab: Multi-Camera monitoring
+    # ------------------------------------------------------------------
+
+    def _make_multicam_tab(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+
+        note = QLabel("Cameras themselves are added under Cameras > Manage Cameras. "
+                      "These settings apply to all cameras.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #666666;")
+        f.addRow(note)
+
+        self.grid_layout_combo = QComboBox()
+        for per_side in (2, 4, 6):
+            self.grid_layout_combo.addItem(f"{per_side} x {per_side}  ({per_side * per_side} tiles)", per_side)
+        f.addRow("Grid layout:", self.grid_layout_combo)
+
+        self.default_interval_spin = QSpinBox()
+        self.default_interval_spin.setRange(50, 60000)
+        self.default_interval_spin.setSingleStep(50)
+        self.default_interval_spin.setSuffix(" ms")
+        self.default_interval_spin.setToolTip("Default minimum time between AI passes for a newly added camera")
+        f.addRow("Default AI interval:", self.default_interval_spin)
+
+        self.max_frame_width_spin = QSpinBox()
+        self.max_frame_width_spin.setRange(320, 3840)
+        self.max_frame_width_spin.setSingleStep(160)
+        self.max_frame_width_spin.setSuffix(" px")
+        self.max_frame_width_spin.setToolTip("Wider frames are downscaled at capture to bound memory and CPU use")
+        f.addRow("Max frame width:", self.max_frame_width_spin)
+
+        self.timezone_edit = QLineEdit()
+        self.timezone_edit.setPlaceholderText("System local time  (or e.g. Asia/Kolkata)")
+        f.addRow("Display timezone:", self.timezone_edit)
+
+        self.plate_reliable_spin = QDoubleSpinBox()
+        self.plate_reliable_spin.setRange(0.30, 0.95)
+        self.plate_reliable_spin.setSingleStep(0.05)
+        self.plate_reliable_spin.setDecimals(2)
+        self.plate_reliable_spin.setToolTip("Confidence a plate consensus needs before it identifies a vehicle")
+        f.addRow("Plate reliable from:", self.plate_reliable_spin)
+
+        self.cloud_fallback_combo = QComboBox()
+        self.cloud_fallback_combo.addItem("Engines with an API key configured", "keyed")
+        self.cloud_fallback_combo.addItem("All available engines (also keyless Hugging Face)", "all")
+        self.cloud_fallback_combo.addItem("Off - local OCR only", "off")
+        self.cloud_fallback_combo.setToolTip(
+            "Cloud OCR is only used when local OCR is unsure, once per vehicle. "
+            "The plate crop is sent to that provider.")
+        f.addRow("Cloud OCR fallback:", self.cloud_fallback_combo)
+
+        self.reid_backend_combo = QComboBox()
+        self.reid_backend_combo.addItem("Colour / shape histogram (any hardware)", "histogram")
+        self.reid_backend_combo.addItem("MobileNet features (experimental, needs calibration)", "mobilenet")
+        f.addRow("Visual matching:", self.reid_backend_combo)
+
+        self.reid_window_spin = QSpinBox()
+        self.reid_window_spin.setRange(1, 1440)
+        self.reid_window_spin.setSuffix(" min")
+        self.reid_window_spin.setToolTip("How long after a sighting a vehicle can still be visually matched")
+        f.addRow("Visual match window:", self.reid_window_spin)
+
+        self.reid_threshold_spin = QDoubleSpinBox()
+        self.reid_threshold_spin.setRange(0.50, 0.99)
+        self.reid_threshold_spin.setSingleStep(0.01)
+        self.reid_threshold_spin.setDecimals(2)
+        self.reid_threshold_spin.setToolTip("Score needed to suggest a probable match (never merged automatically)")
+        f.addRow("Probable match from:", self.reid_threshold_spin)
+
+        self.event_cooldown_spin = QSpinBox()
+        self.event_cooldown_spin.setRange(0, 86400)
+        self.event_cooldown_spin.setSuffix(" s")
+        self.event_cooldown_spin.setToolTip("The same vehicle raises the same event on a camera at most once in this time")
+        f.addRow("Event cooldown:", self.event_cooldown_spin)
+
+        self.retention_days_spin = QSpinBox()
+        self.retention_days_spin.setRange(0, 3650)
+        self.retention_days_spin.setSuffix(" days")
+        self.retention_days_spin.setSpecialValueText("Keep forever")
+        self.retention_mb_spin = QSpinBox()
+        self.retention_mb_spin.setRange(0, 1000000)
+        self.retention_mb_spin.setSingleStep(256)
+        self.retention_mb_spin.setSuffix(" MB")
+        self.retention_mb_spin.setSpecialValueText("No size limit")
+        retention_row = QHBoxLayout()
+        retention_row.addWidget(self.retention_days_spin)
+        retention_row.addWidget(QLabel("and at most"))
+        retention_row.addWidget(self.retention_mb_spin)
+        f.addRow("Keep snapshots for:", retention_row)
+
+        self.web_bridge_check = QCheckBox("Let the web dashboard on this computer show camera status and previews")
+        self.web_bridge_check.setToolTip(
+            "Opens a connection on this computer only (127.0.0.1), protected by a random token. "
+            "Takes effect the next time the feeds are started.")
+        f.addRow("Web dashboard:", self.web_bridge_check)
+
+        return w
+
+    # ------------------------------------------------------------------
     # Tab 4: Detection & AI
     # ------------------------------------------------------------------
 
@@ -397,6 +498,25 @@ class SettingsDialog(QDialog):
         self.huggingface_enabled.setChecked(bool(s.get('huggingface_ocr_enabled', True)))
         self.paddle_enabled.setChecked(bool(s.get('paddle_ocr_enabled', True)))
 
+        # Multi-camera
+        def _select(combo, value):
+            idx = combo.findData(value)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+
+        _select(self.grid_layout_combo, int(s.get('multicam_grid_layout', 2)))
+        self.default_interval_spin.setValue(int(s.get('multicam_default_interval_ms', 250)))
+        self.max_frame_width_spin.setValue(int(s.get('multicam_max_frame_width', 1280)))
+        self.timezone_edit.setText(str(s.get('display_timezone', '')))
+        self.plate_reliable_spin.setValue(float(s.get('plate_reliable_confidence', 0.6)))
+        _select(self.cloud_fallback_combo, s.get('ocr_cloud_fallback', 'keyed'))
+        _select(self.reid_backend_combo, s.get('reid_backend', 'histogram'))
+        self.reid_window_spin.setValue(int(s.get('reid_window_minutes', 120)))
+        self.reid_threshold_spin.setValue(float(s.get('reid_probable_threshold', 0.78)))
+        self.event_cooldown_spin.setValue(int(s.get('event_cooldown_seconds', 120)))
+        self.retention_days_spin.setValue(int(s.get('evidence_retention_days', 30)))
+        self.retention_mb_spin.setValue(int(s.get('evidence_max_mb', 2048)))
+        self.web_bridge_check.setChecked(bool(s.get('web_bridge_enabled', True)))
+
     def _collect_values(self) -> AppSettings:
         s = dict(self.settings)
 
@@ -436,6 +556,21 @@ class SettingsDialog(QDialog):
         s['ocrspace_api_key'] = self.ocrspace_api_key_edit.text().strip()
         s['huggingface_ocr_enabled'] = self.huggingface_enabled.isChecked()
         s['paddle_ocr_enabled'] = self.paddle_enabled.isChecked()
+
+        # Multi-camera
+        s['multicam_grid_layout'] = self.grid_layout_combo.currentData()
+        s['multicam_default_interval_ms'] = self.default_interval_spin.value()
+        s['multicam_max_frame_width'] = self.max_frame_width_spin.value()
+        s['display_timezone'] = self.timezone_edit.text().strip()
+        s['plate_reliable_confidence'] = round(self.plate_reliable_spin.value(), 2)
+        s['ocr_cloud_fallback'] = self.cloud_fallback_combo.currentData()
+        s['reid_backend'] = self.reid_backend_combo.currentData()
+        s['reid_window_minutes'] = self.reid_window_spin.value()
+        s['reid_probable_threshold'] = round(self.reid_threshold_spin.value(), 2)
+        s['event_cooldown_seconds'] = self.event_cooldown_spin.value()
+        s['evidence_retention_days'] = self.retention_days_spin.value()
+        s['evidence_max_mb'] = self.retention_mb_spin.value()
+        s['web_bridge_enabled'] = self.web_bridge_check.isChecked()
 
         return s
 

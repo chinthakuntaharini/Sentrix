@@ -8,27 +8,45 @@ Features:
 - Hourly Peak Traffic Density Analytics & Heatmap Aggregator
 - Watchlist Management & Real-time Alerting
 - PWA Manifest & Service Worker routing
+
+Dashboard additions (see web/dashboard_api.py for the newer endpoints):
+- Overview, searchable vehicle records and vehicle history
+- Camera configuration and live previews through the desktop app's camera registry
+- Optional access token; explicit, labelled demonstration data
+
+Every route and response field that existed before is still served unchanged;
+newer information is only ever added as extra fields or behind new parameters.
 """
 
 import os
 import sys
 import json
+import hashlib
 import logging
 import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Dict, List, Any, Optional
 from collections import defaultdict
 
-from flask import Flask, jsonify, request, render_template, send_from_directory
+from flask import Flask, jsonify, request, render_template, send_from_directory, Response
 
 # Add project root to sys.path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from desktop.settings import load_settings
+from desktop.settings import load_settings, get_settings_path
 from database.dynamodb_manager import DynamoDBManager
+from web.security import AccessPolicy, SCOPE_READ, SCOPE_WRITE
+from web.camera_gateway import CameraGateway
+from web.local_history import LocalHistory
+from web import dashboard_api
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("sentrix.web")
+
+WEB_DIR = Path(__file__).resolve().parent
 
 app = Flask(
     __name__,
@@ -48,6 +66,25 @@ db_manager = DynamoDBManager(
     alerts_table=settings.get("aws_dynamodb_alerts_table", "Sentrix-alerts"),
     vehicles_table=settings.get("aws_dynamodb_vehicles_table", "sentrix-vehicles")
 )
+
+# Folder the desktop app keeps its data in (~/.Sentrix); shared when both run on one computer
+DATA_DIR = get_settings_path().parent
+
+# Access control (open as before unless a token is configured; see web/security.py)
+policy = AccessPolicy(os.environ.get("SENTRIX_WEB_TOKEN") or str(settings.get("web_access_token", "") or ""))
+app.secret_key = policy.session_secret()
+app.config.update(
+    SESSION_COOKIE_NAME="sentrix_session",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Strict",
+    SESSION_COOKIE_SECURE=os.environ.get("SENTRIX_WEB_SECURE_COOKIE", "").lower() in ("1", "true", "yes"),
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
+    MAX_CONTENT_LENGTH=256 * 1024,
+)
+
+# Cameras and local history of the monitoring computer (both report "unavailable" in the cloud)
+cameras = CameraGateway(DATA_DIR)
+local_history = LocalHistory(DATA_DIR)
 
 # =====================================================================
 # State Detection Reference Data (Indian & Standard RTO Codes)
@@ -86,9 +123,9 @@ def detect_state_from_plate(plate_number: Optional[str]) -> Dict[str, str]:
     """Extract State / Regional info from license plate prefix."""
     if not plate_number:
         return {"code": "UNKNOWN", "name": "Unregistered / Unknown", "zone": "Other", "color": "#94a3b8"}
-    
+
     clean_plate = re.sub(r'[^A-Z0-9]', '', str(plate_number).upper())
-    
+
     # Check 2-letter prefix
     prefix = clean_plate[:2]
     if prefix in INDIAN_STATES:
@@ -99,7 +136,7 @@ def detect_state_from_plate(plate_number: Optional[str]) -> Dict[str, str]:
             "zone": info["zone"],
             "color": info["color"]
         }
-    
+
     # Check Bharat Series format e.g. 21BH...
     if len(clean_plate) >= 4 and clean_plate[2:4] == "BH":
         return {
@@ -108,8 +145,13 @@ def detect_state_from_plate(plate_number: Optional[str]) -> Dict[str, str]:
             "zone": "National",
             "color": "#f43f5e"
         }
-    
+
     return {"code": "OTHER", "name": "Other State / Private", "zone": "General", "color": "#64748b"}
+
+
+def normalise_plate(plate: Any) -> str:
+    """Letters and digits only, upper case: 'ka 02-mn 1826' and 'KA02MN1826' are the same plate."""
+    return re.sub(r'[^A-Z0-9]', '', str(plate or "").upper())
 
 
 # =====================================================================
@@ -156,7 +198,7 @@ def analyze_vehicle_consecutive_days(plate: str, timestamps: List[str]) -> Dict[
         }
 
     sorted_dates = sorted(list(date_set))
-    
+
     # Check maximum consecutive days streak
     max_streak = 1
     current_streak = 1
@@ -229,7 +271,7 @@ def generate_realistic_seed_data() -> List[Dict[str, Any]]:
 
     # Spread timestamps across morning rush (8-10 AM), afternoon, and evening peak (5-8 PM)
     peak_hours = [8, 9, 10, 12, 14, 17, 18, 19, 20]
-    
+
     for v in sample_vehicles:
         for day_offset in v["days_back"]:
             for h in [8, 18] if day_offset < 2 else [9]:
@@ -246,28 +288,130 @@ def generate_realistic_seed_data() -> List[Dict[str, Any]]:
                     "color": v["color"],
                     "camera_source": "Main Gate Cam 01",
                     "synced": "true",
-                    "watchlist_hit": (v["plate"] == "HR26DQ5511")
+                    "watchlist_hit": (v["plate"] == "HR26DQ5511"),
+                    # Marked so that no client can mistake these for real observations
+                    "is_demo": True
                 })
 
     records.sort(key=lambda r: r["timestamp"], reverse=True)
     return records
 
 
+DEMO_WATCHLIST: List[Dict[str, Any]] = [
+    {"entry_id": "w1", "plate_number": "HR26DQ5511", "reason": "Security Flagged / Parking Restriction", "created_at": "2026-08-25T10:00:00Z", "is_demo": True},
+    {"entry_id": "w2", "plate_number": "DL3CAB8821", "reason": "VIP / Priority Access", "created_at": "2026-08-26T12:30:00Z", "is_demo": True},
+]
+
+
 # =====================================================================
 # Core Data Fetcher & Aggregator
 # =====================================================================
 
-def get_all_detection_records() -> List[Dict[str, Any]]:
-    """Fetch detections from DynamoDB and combine with seed fallback if sparse."""
-    db_items = []
-    try:
-        if db_manager:
-            db_items = db_manager.get_recent_detections(limit=300)
-    except Exception as e:
-        logger.warning(f"Failed to query DynamoDB: {e}")
+DETECTION_LIMIT = 300           # records requested from the database per load (as before)
+_CACHE_OK_SECONDS = 3.0         # several endpoints are called per page; do not scan the table for each
+_CACHE_FAIL_SECONDS = 15.0      # an unreachable database is not retried on every request
+_cache_lock = threading.Lock()
+_real_cache: Dict[str, Any] = {"expires": 0.0, "value": None, "owner": None}
 
-    # If few records in DynamoDB, supplement with realistic sample dataset
-    if len(db_items) < 10:
+
+class DetectionData:
+    """Detection records plus where they came from."""
+
+    def __init__(self, records: List[Dict[str, Any]], state: str, source: str, message: str = "",
+                 demo: bool = False):
+        self.records = records
+        self.state = state          # connected | local | unavailable | demo
+        self.source = source        # dynamodb | local | demo | none
+        self.message = message
+        self.demo = demo
+
+    def meta(self) -> Dict[str, Any]:
+        """Extra response fields describing the data (added next to the original fields)."""
+        return {
+            "demo": self.demo,
+            "demo_records": sum(1 for r in self.records if r.get("is_demo")),
+            "database": {"state": self.state, "source": self.source, "message": self.message,
+                         "record_limit": DETECTION_LIMIT, "records_loaded": len(self.records)},
+        }
+
+
+def short_error(error: Exception) -> str:
+    """A database error as one short line that is safe to show (no credentials are ever in these)."""
+    text = str(error).strip().splitlines()[0] if str(error).strip() else error.__class__.__name__
+    return text[:200]
+
+
+def demo_requested() -> Optional[bool]:
+    """
+    The `demo` query parameter.
+
+    demo=1  -> demonstration records only (clearly flagged, never mixed with real data)
+    demo=0  -> real records only, even if there are none
+    absent  -> behaviour of earlier versions: real records, topped up with (flagged)
+               demonstration records while fewer than 10 real ones exist
+    """
+    value = request.args.get("demo")
+    if value is None:
+        return None
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _load_real_detections() -> DetectionData:
+    """Real records: DynamoDB first; the monitoring computer's local history if that is unreachable."""
+    now = time.time()
+    with _cache_lock:
+        if _real_cache["value"] is not None and now < _real_cache["expires"] and _real_cache["owner"] is db_manager:
+            cached = _real_cache["value"]
+            return DetectionData(list(cached.records), cached.state, cached.source, cached.message)
+
+    message = ""
+    result = None
+    prefer_local = os.environ.get("SENTRIX_WEB_DATA_SOURCE", "auto").strip().lower() == "local"
+    if not prefer_local:
+        try:
+            if db_manager is None:
+                raise RuntimeError("No database is configured")
+            if hasattr(db_manager, "get_recent_detections_strict"):
+                items = db_manager.get_recent_detections_strict(limit=DETECTION_LIMIT)
+            else:
+                items = db_manager.get_recent_detections(limit=DETECTION_LIMIT)
+            result = DetectionData(list(items), "connected", "dynamodb")
+        except Exception as e:
+            message = short_error(e)
+            logger.warning(f"Failed to query DynamoDB: {message}")
+
+    if result is None:
+        local_records = local_history.detection_records(DETECTION_LIMIT) if local_history.available else None
+        if local_records is not None:
+            note = "Showing the local history of this computer."
+            result = DetectionData(local_records, "local", "local",
+                                   f"Cloud database unavailable ({message}). {note}" if message else note)
+        else:
+            result = DetectionData([], "unavailable", "none", message or "The database could not be reached.")
+
+    ttl = _CACHE_OK_SECONDS if result.state != "unavailable" else _CACHE_FAIL_SECONDS
+    with _cache_lock:
+        _real_cache.update(expires=now + ttl, value=result, owner=db_manager)
+    return DetectionData(list(result.records), result.state, result.source, result.message)
+
+
+def invalidate_data_cache() -> None:
+    with _cache_lock:
+        _real_cache.update(expires=0.0, value=None, owner=None)
+
+
+def load_detections(demo: Optional[bool] = None) -> DetectionData:
+    """Detection records, newest first, for the requested mode (see demo_requested)."""
+    if demo is True:
+        return DetectionData(generate_realistic_seed_data(), "demo", "demo",
+                             "Demonstration data - not real observations.", demo=True)
+
+    data = _load_real_detections()
+    db_items = data.records
+
+    # Behaviour of earlier versions, kept for callers that send no `demo` parameter:
+    # if few records exist, supplement with the sample dataset (now flagged as is_demo).
+    if demo is None and len(db_items) < 10:
         seed_data = generate_realistic_seed_data()
         existing_plates = {d.get("plate_number") for d in db_items if d.get("plate_number")}
         for s in seed_data:
@@ -276,91 +420,104 @@ def get_all_detection_records() -> List[Dict[str, Any]]:
 
     # Sort newest first
     db_items.sort(key=lambda x: str(x.get("timestamp", "")), reverse=True)
-    return db_items
+    return data
 
 
-# =====================================================================
-# API Endpoints
-# =====================================================================
-
-@app.route("/")
-def serve_index():
-    """Serve the single-page PWA dashboard."""
-    return render_template("index.html")
+def get_all_detection_records() -> List[Dict[str, Any]]:
+    """Fetch detections from DynamoDB and combine with seed fallback if sparse."""
+    return load_detections(None).records
 
 
-@app.route("/manifest.json")
-def serve_manifest():
-    """Serve PWA manifest."""
-    return send_from_directory("static", "manifest.json", mimetype="application/manifest+json")
+def as_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
 
 
-@app.route("/sw.js")
-def serve_sw():
-    """Serve PWA Service Worker."""
-    response = send_from_directory("static", "sw.js", mimetype="application/javascript")
-    response.headers["Service-Worker-Allowed"] = "/"
-    response.headers["Cache-Control"] = "no-cache"
-    return response
-
-
-@app.route("/api/live-feed")
-def get_live_feed():
-    """
-    Returns live incoming vehicle feed decorated with:
-    - State detection
-    - 3-day consecutive known car recognition
-    - Watchlist status
-    """
-    raw_records = get_all_detection_records()
-    
-    # Group timestamps by plate to compute streaks
+def group_timestamps(records: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """Timestamps per plate (as stored), used for the consecutive-day analysis."""
     plate_timestamps = defaultdict(list)
-    for r in raw_records:
+    for r in records:
         plate = r.get("plate_number")
         if plate:
             plate_timestamps[plate].append(r.get("timestamp", ""))
-
-    enriched_feed = []
-    for r in raw_records[:60]:
-        plate = r.get("plate_number", "")
-        state_info = detect_state_from_plate(plate)
-        known_analysis = analyze_vehicle_consecutive_days(plate, plate_timestamps.get(plate, []))
-
-        enriched_feed.append({
-            "detection_id": r.get("detection_id"),
-            "timestamp": r.get("timestamp"),
-            "plate_number": plate or "NO PLATE",
-            "plate_confidence": float(r.get("plate_confidence", 0.90)),
-            "vehicle_type": r.get("vehicle_type", "Car"),
-            "vehicle_confidence": float(r.get("vehicle_confidence", 0.92)),
-            "make": r.get("make") or "Unknown",
-            "model": r.get("model") or "Vehicle",
-            "color": r.get("color") or "Metallic",
-            "camera_source": r.get("camera_source", "Gate-01"),
-            "watchlist_hit": bool(r.get("watchlist_hit", False)),
-            # State info
-            "state_code": state_info["code"],
-            "state_name": state_info["name"],
-            "state_zone": state_info["zone"],
-            "state_color": state_info["color"],
-            # 3-Day Known Recognition info
-            "is_known": known_analysis["is_known"],
-            "streak_days": known_analysis["streak_days"],
-            "tier": known_analysis["tier"],
-            "total_visits": known_analysis["total_visits"],
-            "distinct_days": known_analysis["total_distinct_days"]
-        })
-
-    return jsonify({
-        "status": "success",
-        "count": len(enriched_feed),
-        "vehicles": enriched_feed
-    })
+    return plate_timestamps
 
 
-@app.route("/api/analytics")
-def get_analytics():
+def enrich_record(r: Dict[str, Any], plate_timestamps: Dict[str, List[str]]) -> Dict[str, Any]:
+    """One detection record decorated with state, known-vehicle and watchlist information."""
+    plate = r.get("plate_number", "")
+    state_info = detect_state_from_plate(plate)
+    known_analysis = analyze_vehicle_consecutive_days(plate, plate_timestamps.get(plate, []))
+
+    enriched = {
+        "detection_id": r.get("detection_id"),
+        "timestamp": r.get("timestamp"),
+        "plate_number": plate or "NO PLATE",
+        "plate_confidence": float(r.get("plate_confidence", 0.90)),
+        "vehicle_type": r.get("vehicle_type", "Car"),
+        "vehicle_confidence": float(r.get("vehicle_confidence", 0.92)),
+        "make": r.get("make") or "Unknown",
+        "model": r.get("model") or "Vehicle",
+        "color": r.get("color") or "Metallic",
+        "camera_source": r.get("camera_source", "Gate-01"),
+        "watchlist_hit": bool(r.get("watchlist_hit", False)),
+        # State info
+        "state_code": state_info["code"],
+        "state_name": state_info["name"],
+        "state_zone": state_info["zone"],
+        "state_color": state_info["color"],
+        # 3-Day Known Recognition info
+        "is_known": known_analysis["is_known"],
+        "streak_days": known_analysis["streak_days"],
+        "tier": known_analysis["tier"],
+        "total_visits": known_analysis["total_visits"],
+        "distinct_days": known_analysis["total_distinct_days"]
+    }
+    # Additional fields (absent in earlier versions)
+    enriched["is_demo"] = bool(r.get("is_demo", False))
+    enriched["has_make_model"] = bool(r.get("make") or r.get("model"))
+    enriched["has_color"] = bool(r.get("color"))
+    # The original fields above fall back to fixed values when the record has none
+    # (0.90, "Car", "Gate-01"); these say whether the value was really recorded.
+    enriched["has_plate_confidence"] = r.get("plate_confidence") is not None
+    enriched["has_vehicle_type"] = bool(r.get("vehicle_type"))
+    enriched["has_camera"] = bool(r.get("camera_source"))
+    if r.get("camera_id"):
+        enriched["camera_id"] = r.get("camera_id")
+    if r.get("vehicle_id"):
+        enriched["vehicle_id"] = r.get("vehicle_id")
+    return enriched
+
+
+def parse_timestamp(ts: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def timezone_offset_minutes() -> Optional[int]:
+    """The `tz` query parameter: minutes east of UTC to report hours and days in (None = as stored)."""
+    raw = request.args.get("tz")
+    if raw is None:
+        return None
+    try:
+        return max(-720, min(840, int(raw)))
+    except ValueError:
+        return None
+
+
+def to_report_time(dt: datetime, tz_minutes: Optional[int]) -> datetime:
+    if tz_minutes is None:
+        return dt
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone(timedelta(minutes=tz_minutes)))
+
+
+def compute_analytics(records: List[Dict[str, Any]], tz_minutes: Optional[int] = None) -> Dict[str, Any]:
     """
     Computes comprehensive analytics:
     - Hourly Density & Peak Rush Hours (00:00 to 23:00)
@@ -368,18 +525,16 @@ def get_analytics():
     - Vehicle Type & Color breakdown
     - Known Car ratio (3+ Consecutive Days)
     """
-    records = get_all_detection_records()
-
     # 1. Hourly Density (0 to 23)
     hourly_counts = [0] * 24
+    daily_counts: Dict[str, int] = defaultdict(int)
     for r in records:
-        ts = r.get("timestamp", "")
-        try:
-            cleaned_ts = ts.replace("Z", "+00:00")
-            dt = datetime.fromisoformat(cleaned_ts)
-            hourly_counts[dt.hour] += 1
-        except Exception:
-            pass
+        dt = parse_timestamp(r.get("timestamp", ""))
+        if dt is None:
+            continue
+        dt = to_report_time(dt, tz_minutes)
+        hourly_counts[dt.hour] += 1
+        daily_counts[dt.strftime("%Y-%m-%d")] += 1
 
     # Find peak hours
     max_hour_count = max(hourly_counts) if hourly_counts else 0
@@ -410,11 +565,7 @@ def get_analytics():
         })
 
     # 3. 3-Day Known Cars Analysis
-    plate_timestamps = defaultdict(list)
-    for r in records:
-        plate = r.get("plate_number")
-        if plate:
-            plate_timestamps[plate].append(r.get("timestamp", ""))
+    plate_timestamps = group_timestamps(records)
 
     known_count = 0
     visitor_count = 0
@@ -423,7 +574,7 @@ def get_analytics():
     for plate, t_list in plate_timestamps.items():
         analysis = analyze_vehicle_consecutive_days(plate, t_list)
         state_info = detect_state_from_plate(plate)
-        
+
         vehicle_summary = {
             "plate_number": plate,
             "state_code": state_info["code"],
@@ -434,7 +585,7 @@ def get_analytics():
             "tier": analysis["tier"],
             "dates": analysis["dates"]
         }
-        
+
         if analysis["is_known"]:
             known_count += 1
             frequent_vehicles.append(vehicle_summary)
@@ -455,8 +606,18 @@ def get_analytics():
         c = r.get("color") or "Unknown"
         color_counter[c] += 1
 
-    return jsonify({
-        "status": "success",
+    # 6. Activity per camera and per day (additions)
+    camera_counter: Dict[str, Dict[str, Any]] = {}
+    for r in records:
+        name = str(r.get("camera_source") or "").strip()
+        if not name:
+            continue
+        entry = camera_counter.setdefault(name, {"camera": name, "count": 0, "last_seen": ""})
+        entry["count"] += 1
+        entry["last_seen"] = max(entry["last_seen"], str(r.get("timestamp", "")))
+    watchlist_alerts = sum(1 for r in records if r.get("watchlist_hit"))
+
+    return {
         "summary": {
             "total_detections": len(records),
             "unique_vehicles": len(plate_timestamps),
@@ -465,7 +626,10 @@ def get_analytics():
             "known_ratio_pct": round((known_count / max(1, len(plate_timestamps))) * 100, 1),
             "peak_hour": f"{peak_hours[0]:02d}:00" if peak_hours else "09:00",
             "peak_morning_volume": peak_morning,
-            "peak_evening_volume": peak_evening
+            "peak_evening_volume": peak_evening,
+            # Additions: nothing is reported as a peak when there is no data
+            "has_peak": bool(peak_hours),
+            "watchlist_alerts": watchlist_alerts
         },
         "hourly_density": {
             "labels": [f"{h:02d}:00" for h in range(24)],
@@ -474,16 +638,196 @@ def get_analytics():
         "state_distribution": state_distribution,
         "frequent_vehicles": frequent_vehicles,
         "vehicle_types": [{"type": k, "count": v} for k, v in type_counter.items()],
-        "vehicle_colors": [{"color": k, "count": v} for k, v in color_counter.items()]
+        "vehicle_colors": [{"color": k, "count": v} for k, v in color_counter.items()],
+        "daily_volume": [{"date": day, "count": daily_counts[day]} for day in sorted(daily_counts)][-31:],
+        "camera_activity": sorted(camera_counter.values(), key=lambda c: c["count"], reverse=True),
+        "timezone_offset_minutes": tz_minutes
+    }
+
+
+_watch_cache: Dict[str, Any] = {"expires": 0.0, "value": None, "owner": None}
+
+
+def invalidate_watchlist_cache() -> None:
+    with _cache_lock:
+        _watch_cache.update(expires=0.0, value=None, owner=None)
+
+
+def _load_real_watchlist() -> Dict[str, Any]:
+    now = time.time()
+    with _cache_lock:
+        if _watch_cache["value"] is not None and now < _watch_cache["expires"] and _watch_cache["owner"] is db_manager:
+            cached = _watch_cache["value"]
+            return {"items": [dict(w) for w in cached["items"]], "state": cached["state"],
+                    "message": cached["message"]}
+    items: List[Dict[str, Any]] = []
+    state, message = "connected", ""
+    try:
+        if db_manager is None:
+            raise RuntimeError("No database is configured")
+        if hasattr(db_manager, "get_watchlist_strict"):
+            items = db_manager.get_watchlist_strict()
+        else:
+            items = db_manager.get_watchlist()
+    except Exception as e:
+        state, message = "unavailable", short_error(e)
+    result = {"items": [dict(w) for w in items], "state": state, "message": message}
+    with _cache_lock:
+        _watch_cache.update(expires=now + (5.0 if state == "connected" else _CACHE_FAIL_SECONDS),
+                            value=result, owner=db_manager)
+    return {"items": [dict(w) for w in items], "state": state, "message": message}
+
+
+def load_watchlist(demo: Optional[bool] = None) -> Dict[str, Any]:
+    """Watchlist entries and whether they could actually be read from the database."""
+    if demo is True:
+        return {"items": [dict(w) for w in DEMO_WATCHLIST], "state": "demo", "message": ""}
+    loaded = _load_real_watchlist()
+    if demo is None and not loaded["items"]:
+        # Behaviour of earlier versions (the entries are now flagged as demonstration data)
+        loaded["items"] = [dict(w) for w in DEMO_WATCHLIST]
+    return loaded
+
+
+# =====================================================================
+# Static asset versioning (keeps installed PWAs from running stale files)
+# =====================================================================
+
+_version_cache = {"stamp": 0.0, "value": ""}
+
+
+def asset_version() -> str:
+    """Short fingerprint of the static files and templates; changes whenever one of them does."""
+    now = time.time()
+    if now - _version_cache["stamp"] < 2.0 and _version_cache["value"]:
+        return _version_cache["value"]
+    digest = hashlib.sha256()
+    for folder in ("static", "templates"):
+        root = WEB_DIR / folder
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                stat = path.stat()
+                digest.update(f"{path.relative_to(WEB_DIR).as_posix()}:{stat.st_mtime_ns}:{stat.st_size};".encode())
+    _version_cache.update(stamp=now, value=digest.hexdigest()[:12])
+    return _version_cache["value"]
+
+
+PRECACHE_FILES = [
+    "css/style.css",
+    "js/pwa.js",
+    "js/state_detector.js",
+    "js/core.js",
+    "js/analytics.js",
+    "js/cameras.js",
+    "js/app.js",
+    "icons/icon-192.png",
+    "icons/icon-512.png",
+]
+
+
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    if response.mimetype == "text/html":
+        # Everything is served from this origin; no inline scripts or styles are used.
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+    if request.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+# =====================================================================
+# API Endpoints
+# =====================================================================
+
+@app.route("/")
+def serve_index():
+    """Serve the single-page PWA dashboard."""
+    return render_template("index.html", asset_version=asset_version())
+
+
+@app.route("/manifest.json")
+def serve_manifest():
+    """Serve PWA manifest."""
+    return send_from_directory("static", "manifest.json", mimetype="application/manifest+json")
+
+
+@app.route("/sw.js")
+def serve_sw():
+    """Serve PWA Service Worker."""
+    version = asset_version()
+    source = (WEB_DIR / "static" / "sw.js").read_text(encoding="utf-8")
+    precache = ["/"] + [f"/static/{name}?v={version}" for name in PRECACHE_FILES] + ["/manifest.json"]
+    source = source.replace("__ASSET_VERSION__", version).replace("__PRECACHE_URLS__", json.dumps(precache))
+    response = Response(source, mimetype="application/javascript")
+    response.headers["Service-Worker-Allowed"] = "/"
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.route("/api/live-feed")
+@policy.require(SCOPE_READ)
+def get_live_feed():
+    """
+    Returns live incoming vehicle feed decorated with:
+    - State detection
+    - 3-day consecutive known car recognition
+    - Watchlist status
+    """
+    data = load_detections(demo_requested())
+    raw_records = data.records
+
+    # Group timestamps by plate to compute streaks
+    plate_timestamps = group_timestamps(raw_records)
+
+    try:
+        limit = max(1, min(DETECTION_LIMIT, int(request.args.get("limit", 60))))
+    except ValueError:
+        limit = 60
+
+    enriched_feed = [enrich_record(r, plate_timestamps) for r in raw_records[:limit]]
+
+    return jsonify({
+        "status": "success",
+        "count": len(enriched_feed),
+        "vehicles": enriched_feed,
+        **data.meta()
+    })
+
+
+@app.route("/api/analytics")
+@policy.require(SCOPE_READ)
+def get_analytics():
+    """
+    Computes comprehensive analytics:
+    - Hourly Density & Peak Rush Hours (00:00 to 23:00)
+    - State Distribution breakdown
+    - Vehicle Type & Color breakdown
+    - Known Car ratio (3+ Consecutive Days)
+    """
+    data = load_detections(demo_requested())
+    return jsonify({
+        "status": "success",
+        **compute_analytics(data.records, timezone_offset_minutes()),
+        **data.meta()
     })
 
 
 @app.route("/api/vehicle/<plate>")
+@policy.require(SCOPE_READ)
 def get_vehicle_details(plate: str):
     """Get complete historical logs, dates, and streak metrics for a vehicle."""
-    records = get_all_detection_records()
-    matched = [r for r in records if str(r.get("plate_number", "")).upper() == plate.upper()]
-    
+    data = load_detections(demo_requested())
+    records = data.records
+    # Compared without spaces or punctuation, so 'KA02MN1826' also finds 'KA 02 MN 1826'
+    wanted = normalise_plate(plate)
+    matched = [r for r in records if normalise_plate(r.get("plate_number", "")) == wanted]
+
     timestamps = [r.get("timestamp", "") for r in matched]
     analysis = analyze_vehicle_consecutive_days(plate, timestamps)
     state_info = detect_state_from_plate(plate)
@@ -493,14 +837,17 @@ def get_vehicle_details(plate: str):
         "plate_number": plate.upper(),
         "state": state_info,
         "analysis": analysis,
-        "history": matched[:30]
+        "history": matched[:30],
+        **data.meta()
     })
 
 
 @app.route("/api/known-vehicles")
+@policy.require(SCOPE_READ)
 def get_known_vehicles():
     """List all vehicles flagged with >= 3 consecutive days entry."""
-    records = get_all_detection_records()
+    data = load_detections(demo_requested())
+    records = data.records
     plate_timestamps = defaultdict(list)
     plate_meta = {}
 
@@ -527,48 +874,112 @@ def get_known_vehicles():
                 "total_visits": analysis["total_visits"],
                 "tier": analysis["tier"],
                 "dates": analysis["dates"],
-                "last_seen": t_list[0] if t_list else ""
+                "last_seen": t_list[0] if t_list else "",
+                "is_demo": bool(meta.get("is_demo", False)),
+                # Additions: the type, and whether make/model/colour were really recorded
+                "vehicle_type": meta.get("vehicle_type") or "",
+                "has_make_model": bool(meta.get("make") or meta.get("model")),
+                "has_color": bool(meta.get("color"))
             })
 
     known_list.sort(key=lambda x: x["streak_days"], reverse=True)
-    return jsonify({"status": "success", "count": len(known_list), "known_vehicles": known_list})
+    return jsonify({"status": "success", "count": len(known_list), "known_vehicles": known_list, **data.meta()})
 
 
 @app.route("/api/watchlist", methods=["GET", "POST", "DELETE"])
+@policy.require(SCOPE_READ)
 def handle_watchlist():
     """Manage watchlist plates."""
-    if request.method == "GET":
-        items = []
-        try:
-            if db_manager:
-                items = db_manager.get_watchlist()
-        except Exception:
-            pass
-        if not items:
-            items = [
-                {"entry_id": "w1", "plate_number": "HR26DQ5511", "reason": "Security Flagged / Parking Restriction", "created_at": "2026-08-25T10:00:00Z"},
-                {"entry_id": "w2", "plate_number": "DL3CAB8821", "reason": "VIP / Priority Access", "created_at": "2026-08-26T12:30:00Z"}
-            ]
-        return jsonify({"status": "success", "watchlist": items})
+    demo = demo_requested()
 
-    elif request.method == "POST":
-        data = request.get_json() or {}
-        plate = data.get("plate_number", "").strip().upper()
-        reason = data.get("reason", "Manual addition")
+    if request.method == "GET":
+        loaded = load_watchlist(demo)
+        items = loaded["items"]
+
+        # Additions: where and when each flagged plate was actually observed
+        if demo is not None:
+            sightings: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+            for r in load_detections(demo).records:
+                sightings[normalise_plate(r.get("plate_number"))].append(r)
+            for entry in items:
+                seen = sightings.get(normalise_plate(entry.get("plate_number")), [])
+                entry["sightings"] = len(seen)
+                entry["last_seen"] = seen[0].get("timestamp") if seen else None
+                entry["last_camera"] = seen[0].get("camera_source") if seen else None
+
+        return jsonify({"status": "success", "watchlist": items,
+                        "database": {"state": loaded["state"], "message": loaded["message"]},
+                        "demo": demo is True})
+
+    refused = policy.denial(SCOPE_WRITE)
+    if refused is not None:
+        return refused
+    if demo is True:
+        return jsonify({"status": "error", "code": "demo_mode",
+                        "message": "Demonstration data cannot be changed. Switch demonstration data off first."}), 409
+
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        plate = str(data.get("plate_number", "") or "").strip().upper()
+        reason = str(data.get("reason") or "Manual addition").strip()
         if not plate:
             return jsonify({"status": "error", "message": "Plate number is required"}), 400
-        
-        entry_id = ""
+        plate_norm = normalise_plate(plate)
+        if not 2 <= len(plate_norm) <= 12:
+            return jsonify({"status": "error", "code": "invalid_plate",
+                            "message": "Enter a number plate of 2 to 12 letters and digits."}), 400
+        if len(reason) > 200:
+            return jsonify({"status": "error", "code": "invalid_reason",
+                            "message": "Keep the reason under 200 characters."}), 400
+
         try:
-            if db_manager:
+            if db_manager is None:
+                raise RuntimeError("No database is configured")
+            if hasattr(db_manager, "save_watchlist_entry_strict"):
+                existing = db_manager.get_watchlist_strict()
+                if any(normalise_plate(w.get("plate_number")) == plate_norm for w in existing):
+                    return jsonify({"status": "error", "code": "duplicate",
+                                    "message": f"{plate} is already on the watchlist."}), 409
+                entry_id = db_manager.save_watchlist_entry_strict({"plate_number": plate, "reason": reason})
+            else:
                 entry_id = db_manager.save_watchlist_entry({"plate_number": plate, "reason": reason})
-        except Exception:
-            pass
+            invalidate_watchlist_cache()
+        except Exception as e:
+            logger.error(f"Watchlist entry could not be saved: {short_error(e)}")
+            return jsonify({"status": "error", "code": "database_unavailable",
+                            "message": f"The watchlist entry could not be saved: {short_error(e)}"}), 503
         return jsonify({"status": "success", "entry_id": entry_id or "local-added", "message": f"Added {plate} to watchlist"})
 
     elif request.method == "DELETE":
         plate = request.args.get("plate", "").strip().upper()
-        return jsonify({"status": "success", "message": f"Removed {plate} from watchlist"})
+        entry_id = request.args.get("entry_id", "").strip()
+        if not plate and not entry_id:
+            return jsonify({"status": "error", "message": "Plate number is required"}), 400
+        plate_norm = normalise_plate(plate)
+
+        try:
+            if db_manager is None:
+                raise RuntimeError("No database is configured")
+            strict = hasattr(db_manager, "delete_watchlist_entry_strict")
+            existing = db_manager.get_watchlist_strict() if strict else db_manager.get_watchlist()
+            matches = [w for w in existing
+                       if (entry_id and w.get("entry_id") == entry_id)
+                       or (plate_norm and normalise_plate(w.get("plate_number")) == plate_norm)]
+            if not matches:
+                return jsonify({"status": "error", "code": "not_found",
+                                "message": f"{plate or entry_id} is not on the watchlist."}), 404
+            for match in matches:
+                if strict:
+                    db_manager.delete_watchlist_entry_strict(match["entry_id"])
+                else:
+                    db_manager.delete_watchlist_entry(match["entry_id"])
+            invalidate_watchlist_cache()
+        except Exception as e:
+            logger.error(f"Watchlist entry could not be removed: {short_error(e)}")
+            return jsonify({"status": "error", "code": "database_unavailable",
+                            "message": f"The watchlist entry could not be removed: {short_error(e)}"}), 503
+        label = plate or matches[0].get("plate_number", entry_id)
+        return jsonify({"status": "success", "message": f"Removed {label} from watchlist", "removed": len(matches)})
 
 
 @app.route("/api/health")
@@ -579,8 +990,15 @@ def health_check():
         "status": "healthy",
         "cloud_database": "connected" if is_online else "local_fallback",
         "region": settings.get("aws_region", "us-east-1"),
-        "timestamp": datetime.now(timezone.utc).isoformat()
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        # Additions
+        "version": asset_version(),
+        "auth_required": policy.token_required
     })
+
+
+# Overview, records, history, cameras, session and system endpoints
+dashboard_api.register(app, sys.modules[__name__])
 
 
 if __name__ == "__main__":

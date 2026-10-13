@@ -2,18 +2,20 @@
 Main Application Window
 
 The primary interface for the Sentrix desktop application featuring:
-- Two-pane layout: live video feed (left) and detections table (right)
-- Menu bar for camera source selection and settings
+- Multi-camera monitoring grid (2x2 / 4x4 / 6x6) with click-to-enlarge (left)
+- Detections, Events and Vehicle History tabs plus performance monitor (right)
+- Menu bar for camera management, layout, watchlist and settings
 - System tray integration for watchlist notifications
 """
 
 import logging
+import os
 from typing import Optional, Dict, Any, Union
 from PyQt6.QtWidgets import (QMainWindow, QWidget, QHBoxLayout, QMenuBar,
                              QMenu, QMessageBox, QSystemTrayIcon, QStatusBar,
-                             QLabel, QSplitter, QInputDialog, QFileDialog)
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QAction, QIcon, QPixmap
+                             QLabel, QSplitter, QInputDialog, QFileDialog, QTabWidget)
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QActionGroup, QIcon, QPixmap
 
 from desktop.settings import AppSettings
 
@@ -28,16 +30,26 @@ class MainWindow(QMainWindow):
     feed_start_requested = pyqtSignal(str)  # source
     feed_stop_requested = pyqtSignal()
     
-    def __init__(self, auth_tokens: Dict[str, Any], settings: AppSettings, db_manager, parent=None):
+    def __init__(self, auth_tokens: Dict[str, Any], settings: AppSettings, db_manager, parent=None,
+                 preloaded=None):
         super().__init__(parent)
-        
+
         self.auth_tokens = auth_tokens
         self.settings = settings
         self.db_manager = db_manager
-        
-        # Thread references
+        # Object carrying the AI components SentrixApp pre-loaded (its _preloaded_* attributes)
+        self._preloaded_source = preloaded
+
+        # Thread references (single-camera pipeline; kept for compatibility)
         self.capture_thread = None
         self.detection_thread = None
+
+        # Multi-camera monitoring
+        self.registry = None          # CameraRegistry
+        self.history_store = None     # HistoryStore
+        self.engine = None            # MultiCameraEngine
+        self.bridge = None            # EngineBridge
+        self._init_multicam_storage()
 
         # Raw-feed mode (detection disabled when model unavailable)
         self._raw_feed_mode = False
@@ -55,7 +67,10 @@ class MainWindow(QMainWindow):
         self._setup_system_tray()
         self._setup_menu_bar()
         self._setup_status_bar()
-        
+
+        # Start the cameras once the window is on screen
+        QTimer.singleShot(0, self._start_multicam)
+
         logger.info("Main window initialized")
     
     def _setup_ui(self):
@@ -90,9 +105,16 @@ class MainWindow(QMainWindow):
         # Right side - nested splitter for data and performance
         right_splitter = QSplitter(Qt.Orientation.Vertical)
         
-        # Data pane (top right)
+        # Tabs (top right): detections table, event feed, vehicle history
         self.data_pane = self._create_data_pane()
-        right_splitter.addWidget(self.data_pane)
+        self.event_pane = self._create_event_pane()
+        self.history_pane = self._create_history_pane()
+        self.right_tabs = QTabWidget()
+        self.right_tabs.addTab(self.data_pane, "Detections")
+        self.right_tabs.addTab(self.event_pane, "Events")
+        self.right_tabs.addTab(self.history_pane, "History")
+        self.right_tabs.currentChanged.connect(self._on_right_tab_changed)
+        right_splitter.addWidget(self.right_tabs)
         
         # Performance pane (bottom right)
         self.performance_pane = self._create_performance_pane()
@@ -109,12 +131,20 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(0, 65)
         splitter.setStretchFactor(1, 35)
         splitter.setSizes([1040, 560])  # Based on 1600px width
-    
+        self.main_splitter = splitter
+        self._splitter_sizes_before_history = None
+
     def _create_video_pane(self) -> QWidget:
-        """Create the video pane placeholder."""
+        """Create the multi-camera monitoring grid (left pane)."""
         try:
-            from desktop.widgets.video_pane import VideoPane
-            return VideoPane()
+            from desktop.widgets.camera_grid import CameraGridWidget
+            grid = CameraGridWidget(self.registry, self.settings)
+            grid.layout_changed.connect(self._on_grid_layout_changed)
+            grid.camera_settings_requested.connect(self._open_camera_settings)
+            grid.add_camera_requested.connect(self._add_camera)
+            grid.manage_cameras_requested.connect(self._open_camera_manager)
+            grid.cameras_changed.connect(self._on_cameras_changed)
+            return grid
         except ImportError:
             # Placeholder widget
             placeholder = QLabel("Video Feed\n\n[Video pane implementation coming soon]")
@@ -152,6 +182,23 @@ class MainWindow(QMainWindow):
             """)
             return placeholder
     
+    def _create_event_pane(self) -> QWidget:
+        """Create the chronological event feed."""
+        from desktop.widgets.event_panel import EventPanel
+        pane = EventPanel(tz_name=self.settings.get('display_timezone', ''))
+        pane.load_recent(self.history_store)
+        pane.vehicle_requested.connect(self.show_vehicle_history)
+        return pane
+
+    def _create_history_pane(self) -> QWidget:
+        """Create the vehicle history search view."""
+        from desktop.widgets.history_panel import HistoryPanel
+        pane = HistoryPanel(self.history_store, self.registry,
+                            tz_name=self.settings.get('display_timezone', ''),
+                            can_review=bool(self.auth_tokens),
+                            reviewer=str(self.auth_tokens.get('username', '')))
+        return pane
+
     def _create_performance_pane(self) -> QWidget:
         """Create the performance monitoring pane."""
         try:
@@ -213,9 +260,13 @@ class MainWindow(QMainWindow):
         
         file_menu.addSeparator()
         
-        stop_action = QAction("Stop Feed", self)
+        stop_action = QAction("Stop All Feeds", self)
         stop_action.triggered.connect(self.stop_feed)
         file_menu.addAction(stop_action)
+
+        resume_action = QAction("Start All Feeds", self)
+        resume_action.triggered.connect(self.resume_feeds)
+        file_menu.addAction(resume_action)
         
         file_menu.addSeparator()
         
@@ -223,8 +274,41 @@ class MainWindow(QMainWindow):
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
         
+        # Cameras menu
+        cameras_menu = menubar.addMenu("Cameras")
+
+        manage_action = QAction("Manage Cameras...", self)
+        manage_action.triggered.connect(self._open_camera_manager)
+        cameras_menu.addAction(manage_action)
+
+        add_camera_action = QAction("Add Camera...", self)
+        add_camera_action.triggered.connect(lambda: self._add_camera(None))
+        cameras_menu.addAction(add_camera_action)
+
+        cameras_menu.addSeparator()
+        layout_menu = cameras_menu.addMenu("Grid Layout")
+        self._layout_actions = {}
+        layout_group = QActionGroup(self)
+        layout_group.setExclusive(True)
+        for per_side in (2, 4, 6):
+            action = QAction(f"{per_side} x {per_side}  ({per_side * per_side} cameras)", self)
+            action.setCheckable(True)
+            action.setChecked(per_side == getattr(self.video_pane, 'grid_layout', 2))
+            action.triggered.connect(lambda _checked, n=per_side: self.video_pane.set_grid_layout(n))
+            layout_group.addAction(action)
+            layout_menu.addAction(action)
+            self._layout_actions[per_side] = action
+
+        back_action = QAction("Back to Grid", self)
+        back_action.triggered.connect(lambda: self.video_pane.show_grid())
+        cameras_menu.addAction(back_action)
+
         # Tools menu
         tools_menu = menubar.addMenu("Tools")
+
+        history_action = QAction("Vehicle History...", self)
+        history_action.triggered.connect(lambda: self.right_tabs.setCurrentWidget(self.history_pane))
+        tools_menu.addAction(history_action)
         
         watchlist_action = QAction("Watchlist...", self)
         watchlist_action.triggered.connect(self._open_watchlist)
@@ -263,7 +347,7 @@ class MainWindow(QMainWindow):
         self.status_bar.addPermanentWidget(self.ocr_status)
         
         # Default status message
-        self.status_bar.showMessage("Ready - Select a camera source from File menu")
+        self.status_bar.showMessage("Ready - add cameras from the Cameras menu")
     
     def _select_webcam(self):
         """Open dialog to select webcam index."""
@@ -384,6 +468,25 @@ class MainWindow(QMainWindow):
                 self.status_bar.showMessage(
                     f"FPS limit changed to {new_fps} -- restart feed to apply", 4000)
 
+        # Multi-camera views and engine
+        if hasattr(self.video_pane, 'set_grid_layout'):
+            wanted = self.settings.get('multicam_grid_layout', 2)
+            if wanted != self.video_pane.grid_layout:
+                self.video_pane.set_grid_layout(wanted)
+        tz_name = self.settings.get('display_timezone', '')
+        for pane in (self.video_pane, getattr(self, 'event_pane', None),
+                     getattr(self, 'history_pane', None)):
+            if pane is not None and hasattr(pane, 'set_timezone'):
+                pane.set_timezone(tz_name)
+        if self.engine is not None:
+            try:
+                # OCR credentials refreshed above live on the same reader object
+                self.engine.components.ocr_reader = getattr(self, '_ocr_reader', None)
+                self.engine.update_settings(dict(self.settings))
+                self._show_active_ocr_engines()
+            except Exception as e:
+                logger.warning(f"Could not apply settings to the camera engine: {e}")
+
         logger.info("Live settings applied")
     
     def _show_about(self):
@@ -411,14 +514,18 @@ class MainWindow(QMainWindow):
         progress = None
         app_instance = None
         
+        # Pre-loaded instances handed over by SentrixApp
+        app_instance = self._preloaded_source
+
         try:
-            # Try to get pre-loaded instances from SentrixApp
-            from PyQt6.QtWidgets import QApplication
-            from desktop.app import SentrixApp
-            for obj in QApplication.instance().children():
-                if isinstance(obj, SentrixApp):
-                    app_instance = obj
-                    break
+            # Otherwise try to find SentrixApp among the application's children
+            if app_instance is None:
+                from PyQt6.QtWidgets import QApplication
+                from desktop.app import SentrixApp
+                for obj in QApplication.instance().children():
+                    if isinstance(obj, SentrixApp):
+                        app_instance = obj
+                        break
         except Exception:
             pass
 
@@ -718,127 +825,282 @@ class MainWindow(QMainWindow):
             logger.error(f"_attempt_model_download error: {e}")
             return None
 
-    def start_feed(self, source: str):
-        """Start the camera feed and detection pipeline."""
-        try:
-            logger.info(f"Starting feed from: {source}")
-            self.stop_feed()
+    # ------------------------------------------------------------------
+    # Multi-camera monitoring
+    # ------------------------------------------------------------------
 
-            # Lazy-init pipeline on first use
+    def _init_multicam_storage(self):
+        """Open the camera registry and the persistent vehicle history store."""
+        from multicam.camera_config import CameraRegistry
+        from multicam.store import HistoryStore
+
+        self.registry = CameraRegistry()
+        self._history_persistent = True
+        try:
+            self.history_store = HistoryStore()
+        except Exception as e:
+            # Keep the app usable; history just will not survive a restart.
+            logger.error(f"History database unavailable, using a temporary in-memory store: {e}")
+            import tempfile
+            self.history_store = HistoryStore(
+                ":memory:", os.path.join(tempfile.gettempdir(), "sentrix_evidence"))
+            self._history_persistent = False
+
+    def _start_multicam(self):
+        """Load the AI pipeline, start the multi-camera engine and attach the UI to it."""
+        if self.engine is not None:
+            return
+        try:
+            from multicam.engine import MultiCameraEngine, PipelineComponents
+            from desktop.multicam_bridge import EngineBridge
+
+            # Components are pre-loaded by SentrixApp; this only falls back to loading them here
             if not hasattr(self, '_vehicle_detector'):
                 self._init_pipeline_components()
 
-            #    CaptureThread                                           
-            from desktop.threads.capture_thread import CaptureThread
-            cap_source: Any = source
-            try:
-                cap_source = int(source)          # webcam index
-            except (ValueError, TypeError):
-                pass                              # keep as string (RTSP / file)
-
-            self.capture_thread = CaptureThread(
-                cap_source, fps_limit=self.settings.get('fps_limit', 30))
-
-            #    DetectionThread                                         
-            from desktop.threads.detection_thread import DetectionThread
-            self.detection_thread = DetectionThread(
-                db_manager            = self.db_manager,
-                alert_engine          = getattr(self, '_alert_engine', None),
+            components = PipelineComponents(
                 vehicle_detector      = getattr(self, '_vehicle_detector', None),
                 plate_detector        = getattr(self, '_plate_detector', None),
                 ocr_reader            = getattr(self, '_ocr_reader', None),
                 color_classifier      = getattr(self, '_color_classifier', None),
                 make_model_classifier = getattr(self, '_make_model_classifier', None),
-                settings              = self.settings,
+                alert_engine          = getattr(self, '_alert_engine', None),
             )
-            self.detection_thread.camera_source = str(source)
+            self.engine = MultiCameraEngine(
+                self.registry, self.history_store, dict(self.settings), components,
+                db_manager=self.db_manager,
+                username=str(self.auth_tokens.get('username', '')))
 
-            #    Wire signals                                            
-            # 1. Capture -> UI (Direct 30+ FPS Smooth Video Rendering)
-            self.capture_thread.frame_ready.connect(
-                self.video_pane.update_raw_frame, Qt.ConnectionType.QueuedConnection)
+            # Engine callbacks arrive on worker threads; the bridge delivers them on the GUI thread
+            self.bridge = EngineBridge(self.engine, self)
+            self.bridge.event_raised.connect(self.event_pane.add_event)
+            self.bridge.event_raised.connect(self._on_engine_event)
+            self.bridge.observation_ready.connect(self._on_observation)
+            self.bridge.watchlist_hit.connect(self.on_watchlist_hit)
+            self.bridge.cameras_changed.connect(self._on_cameras_changed)
 
-            # 2. Capture -> Detection (Async Background AI Inference)
-            self.capture_thread.frame_ready.connect(
-                self.detection_thread.enqueue_frame, Qt.ConnectionType.QueuedConnection)
+            self.engine.start()
 
-            # 3. Detection -> UI Overlays & Data
-            self.detection_thread.detections_updated.connect(
-                self.video_pane.update_detections, Qt.ConnectionType.QueuedConnection)
-            self.detection_thread.detection_saved.connect(
-                self.data_pane.append_detection, Qt.ConnectionType.QueuedConnection)
-            self.detection_thread.watchlist_hit.connect(
-                self.on_watchlist_hit, Qt.ConnectionType.QueuedConnection)
-            self.detection_thread.pipeline_error.connect(
-                lambda msg: logger.error(f"Pipeline error: {msg}"),
-                Qt.ConnectionType.QueuedConnection)
-
-            # Capture errors -> banner
-            self.capture_thread.error_occurred.connect(
-                self._on_capture_error, Qt.ConnectionType.QueuedConnection)
-
-            #    Start threads                                           
-            self.detection_thread.start()
-            self.capture_thread.start()
-
-            #    Connect performance monitoring                           
+            if hasattr(self.video_pane, 'bind_engine'):
+                self.video_pane.bind_engine(self.engine)
+            self.history_pane.set_engine(self.engine)
             if hasattr(self.performance_pane, 'connect_components'):
                 self.performance_pane.connect_components(
                     video_pane=self.video_pane,
-                    detection_thread=self.detection_thread,
-                    capture_thread=self.capture_thread
+                    detection_thread=self.engine,
+                    capture_thread=self.engine
                 )
-                logger.info("Performance monitoring connected")
 
-            self.status_bar.showMessage(f"Feed active: {source}")
+            if not self._history_persistent and hasattr(self.video_pane, 'show_banner'):
+                self.video_pane.show_banner(
+                    "History database unavailable -- history will not be kept after closing", "red")
+
+            self._show_active_ocr_engines()
+            enabled = len(self.registry.enabled())
+            if enabled:
+                self.status_bar.showMessage(f"Monitoring {enabled} camera(s)")
+            else:
+                self.status_bar.showMessage("No cameras configured - use Cameras > Add Camera")
+            logger.info(f"Multi-camera monitoring started ({enabled} enabled camera(s))")
+
+        except Exception as e:
+            logger.error(f"Error starting multi-camera monitoring: {e}", exc_info=True)
+            QMessageBox.critical(self, "Error", f"Failed to start camera monitoring:\n{str(e)}")
+
+    def _show_active_ocr_engines(self):
+        """Show which OCR engines the pipeline really uses: primary first, then fallbacks."""
+        try:
+            names = self.engine.ocr.engine_names if self.engine is not None else []
+            if not names:
+                self.ocr_status.setText("OCR: off")
+                self.ocr_status.setStyleSheet("color: gray; margin-left: 10px;")
+                return
+            text = f"OCR: {names[0]}"
+            if len(names) > 1:
+                text += f" (fallback: {', '.join(names[1:])})"
+            self.ocr_status.setText(text)
+            self.ocr_status.setStyleSheet("color: blue; margin-left: 10px;")
+        except Exception as e:
+            logger.debug(f"Could not update OCR status: {e}")
+
+    def _on_observation(self, record: Dict[str, Any]):
+        """One finished vehicle observation -> one row in the Detections tab."""
+        try:
+            from multicam.timeutil import to_local
+            row = dict(record)
+            # Stored in UTC; shown in the configured local timezone
+            local = to_local(row.get('timestamp'), self.settings.get('display_timezone', ''))
+            if local is not None:
+                row['timestamp'] = local.isoformat()
+            if not row.get('plate_number') and row.get('plate_candidate'):
+                row['plate_number'] = f"{row['plate_candidate']} ?"   # read, but not confirmed
+            for key in ('make', 'model'):
+                if row.get(key) is None:
+                    row[key] = ''                                     # table shows "Unknown"
+            self.data_pane.append_detection(row)
+        except Exception as e:
+            logger.error(f"Error showing observation: {e}")
+
+    def _on_engine_event(self, event: Dict[str, Any]):
+        """Surface camera health and errors in the status bar (the Events tab has the full feed)."""
+        category = event.get('category')
+        if category == 'camera':
+            self.status_bar.showMessage(
+                f"{event.get('camera_name') or 'Camera'}: {event.get('message', '')}", 8000)
+        elif category == 'system':
+            self.status_bar.showMessage(str(event.get('message', '')), 10000)
+
+    def _on_right_tab_changed(self, index: int):
+        """Give the History tab more room and restore the layout when leaving it."""
+        splitter = getattr(self, 'main_splitter', None)
+        if splitter is None:
+            return
+        if self.right_tabs.widget(index) is self.history_pane:
+            if self._splitter_sizes_before_history is None:
+                sizes = splitter.sizes()
+                total = sum(sizes)
+                self._splitter_sizes_before_history = sizes
+                if total > 0 and sizes[1] < total * 0.5:
+                    splitter.setSizes([int(total * 0.45), int(total * 0.55)])
+        elif self._splitter_sizes_before_history is not None:
+            splitter.setSizes(self._splitter_sizes_before_history)
+            self._splitter_sizes_before_history = None
+
+    def show_vehicle_history(self, vehicle_id: str):
+        """Open the History tab on one vehicle (e.g. from a double-clicked event)."""
+        self.right_tabs.setCurrentWidget(self.history_pane)
+        self.history_pane.show_vehicle(vehicle_id)
+
+    def _on_grid_layout_changed(self, per_side: int):
+        """Remember the chosen grid layout for the next start."""
+        self.settings['multicam_grid_layout'] = per_side
+        action = getattr(self, '_layout_actions', {}).get(per_side)
+        if action is not None:
+            action.setChecked(True)
+        try:
+            from desktop.settings import update_setting
+            update_setting('multicam_grid_layout', per_side)
+        except Exception as e:
+            logger.warning(f"Could not save grid layout: {e}")
+
+    def _on_cameras_changed(self):
+        """Cameras were added, edited, removed, enabled/disabled or moved to another tile."""
+        if hasattr(self.video_pane, 'refresh_assignments'):
+            self.video_pane.refresh_assignments()
+        self.history_pane.refresh_cameras()
+        self.status_bar.showMessage(f"Monitoring {len(self.registry.enabled())} camera(s)", 5000)
+
+    def _apply_camera_changes(self):
+        """Push saved camera configuration to the running engine and refresh the views."""
+        if self.engine is not None:
+            try:
+                self.engine.sync_cameras()
+            except Exception as e:
+                logger.error(f"Could not apply camera changes: {e}")
+                QMessageBox.warning(self, "Cameras",
+                                    f"The change was saved but could not be applied:\n{e}")
+        self._on_cameras_changed()
+
+    def _open_camera_manager(self, _checked: bool = False):
+        """Open the camera list (add / edit / remove / enable / disable)."""
+        from desktop.widgets.camera_manager_dialog import CameraManagerDialog
+        dialog = CameraManagerDialog(self.registry, self.engine, self.settings, self)
+        dialog.cameras_changed.connect(self._on_cameras_changed)
+        dialog.exec()
+
+    def _open_camera_settings(self, camera_id: str):
+        """Open one camera's settings (from its tile)."""
+        from desktop.widgets.camera_manager_dialog import CameraEditDialog
+        cam = self.registry.get(camera_id)
+        if cam is None:
+            return
+        dialog = CameraEditDialog(self.registry, cam, self.engine, parent=self)
+        if dialog.exec() == CameraEditDialog.DialogCode.Accepted:
+            self._apply_camera_changes()
+
+    def _add_camera(self, tile_slot: Optional[int] = None):
+        """Add a camera, optionally straight onto a specific dashboard tile."""
+        from desktop.widgets.camera_manager_dialog import CameraEditDialog
+        dialog = CameraEditDialog(
+            self.registry, None, self.engine,
+            int(self.settings.get('multicam_default_interval_ms', 250)), tile_slot, self)
+        if dialog.exec() == CameraEditDialog.DialogCode.Accepted:
+            self._apply_camera_changes()
+
+    def _default_camera_name(self, source: str) -> str:
+        """A readable, unique default name for a quick-started source."""
+        if source.isdigit():
+            base = f"Webcam {source}"
+        elif "://" in source:
+            host = source.split("://", 1)[1].split("/", 1)[0].rsplit("@", 1)[-1]
+            base = f"IP Camera {host}"
+        else:
+            base = os.path.splitext(os.path.basename(source))[0] or "Video"
+        existing = {c.name.lower() for c in self.registry.list()}
+        name, n = base, 2
+        while name.lower() in existing:
+            name, n = f"{base} ({n})", n + 1
+        return name
+
+    def start_feed(self, source: str):
+        """
+        Quick-start a source from File > Camera Source: add it as a camera
+        (or reuse the camera that already has this source) and enlarge it.
+        """
+        try:
+            from multicam.camera_config import CameraConfig, redact_source, split_credentials
+
+            source = str(source).strip()
+            logger.info(f"Starting feed from: {redact_source(source)}")
+            clean_source, _password = split_credentials(source)
+
+            cam = next((c for c in self.registry.list() if c.source == clean_source), None)
+            if cam is None:
+                cam = self.registry.add(CameraConfig(
+                    name=self._default_camera_name(clean_source), source=source,
+                    inference_interval_ms=int(self.settings.get('multicam_default_interval_ms', 250))))
+            elif not cam.enabled:
+                self.registry.set_enabled(cam.camera_id, True)
+
+            if self.engine is None:
+                self._start_multicam()
+            elif not self.engine._is_running:
+                self.engine.start()
+            self._apply_camera_changes()
+
+            if hasattr(self.video_pane, 'show_camera'):
+                self.video_pane.show_camera(cam.camera_id)
+            self.status_bar.showMessage(f"Feed active: {cam.name}")
             logger.info("Feed started successfully")
 
         except Exception as e:
-            logger.error(f"Error starting feed: {e}", exc_info=True)
-            QMessageBox.critical(self, "Error", f"Failed to start feed:\n{str(e)}")
+            from multicam.camera_config import redact_text
+            logger.error(f"Error starting feed: {redact_text(e)}", exc_info=True)
+            QMessageBox.critical(self, "Error", f"Failed to start feed:\n{redact_text(e)}")
 
     def stop_feed(self):
-        """Stop the camera feed and detection pipeline cleanly."""
+        """Stop every camera feed and the detection pipeline cleanly."""
         try:
-            if self.capture_thread:
-                self.capture_thread.stop()
-                self.capture_thread = None
-
-            if self.detection_thread:
-                self.detection_thread.stop()
-                self.detection_thread = None
-
-            if hasattr(self, 'video_pane') and self.video_pane:
-                self.video_pane.show_placeholder("No feed")
-
-            self.status_bar.showMessage("Feed stopped")
-            logger.info("Feed stopped")
+            if self.engine is not None:
+                self.engine.stop()
+            self.status_bar.showMessage("All feeds stopped")
+            logger.info("Feeds stopped")
 
         except Exception as e:
-            logger.error(f"Error stopping feed: {e}")
+            logger.error(f"Error stopping feeds: {e}")
 
-    def _on_capture_error(self, message: str):
-        """Handle capture thread errors -- show banner or error dialog."""
-        if not message:
-            # Empty string = error cleared (reconnected)
-            if hasattr(self, 'video_pane'):
-                self.video_pane.clear_banner()
-            return
+    def resume_feeds(self, _checked: bool = False):
+        """Start every enabled camera again after Stop All Feeds."""
+        try:
+            if self.engine is None:
+                self._start_multicam()
+            else:
+                self.engine.start()
+                self.status_bar.showMessage(f"Monitoring {len(self.registry.enabled())} camera(s)")
+        except Exception as e:
+            logger.error(f"Error starting feeds: {e}")
+            QMessageBox.critical(self, "Error", f"Failed to start feeds:\n{str(e)}")
 
-        logger.warning(f"Capture error: {message}")
-
-        if hasattr(self, 'video_pane'):
-            self.video_pane.show_banner(message, color="red")
-
-        # If all reconnects failed (message contains "after 3 attempts"), stop and prompt
-        if "after 3 attempts" in message or "could not be restored" in message.lower():
-            self.stop_feed()
-            QMessageBox.warning(
-                self, "Camera Lost",
-                "The camera feed could not be restored after 3 attempts.\n"
-                "Please select a new source from File -> Camera Source."
-            )
-    
     def on_watchlist_hit(self, alert: Dict[str, Any]):
         """
         Handle watchlist hit notification.
@@ -870,9 +1132,15 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         """Handle window close event."""
         try:
-            # Stop all threads and release resources
+            # Stop the preview and all threads, release resources
+            if self.bridge is not None:
+                self.bridge.detach()
+            if hasattr(self.video_pane, 'shutdown'):
+                self.video_pane.shutdown()
             self.stop_feed()
-            
+            if self.history_store is not None:
+                self.history_store.close()
+
             # Hide system tray
             if self.system_tray:
                 self.system_tray.hide()

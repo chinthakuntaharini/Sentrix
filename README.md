@@ -12,6 +12,14 @@
 
 **Sentrix v2.0** is a next-generation vehicle detection and license plate recognition system featuring **enterprise-grade performance** with **smooth, lag-free operation**. Combining local AI processing with optional cloud enhancement, it delivers real-time vehicle monitoring at **30-60 FPS** with advanced multi-OCR capabilities and comprehensive analytics.
 
+### 🎥 **New: Multi-Camera Monitoring & Vehicle History**
+- **Many named cameras at once** in a 2×2, 4×4 or 6×6 live grid, click a tile to enlarge
+- **Within-camera tracking** (one record per vehicle, not per frame) and **cross-camera identity** with explicit *confirmed / probable / unresolved* states
+- **Plate search → chronological history** of every sighting across the camera network, with evidence snapshots
+- **Entry / exit events** from configurable lines and zones, an **event feed**, and a **persistent local history** that survives restarts and cloud outages
+
+See [Multi-Camera Monitoring & Vehicle History](#-multi-camera-monitoring--vehicle-history) for setup, usage, limitations and troubleshooting.
+
 ### ⚡ **What's New in v2.0**
 - 🚀 **7x Performance Boost** - Optimized pipeline delivers 30-60 FPS (up from 10-15 FPS)
 - 🎯 **6 OCR Engines** - Multi-engine setup with 95%+ accuracy for license plates
@@ -128,9 +136,11 @@ python main.py
 ```
 
 1. **Login** with `skip`/`skip` for quick start
-2. **Configure camera** in settings (USB: `0`, IP: `rtsp://...`)
-3. **Start detection** and watch vehicles being captured
-4. **Check captures** in `captured_vehicles/` directory
+2. **Add cameras**: *Cameras → Add Camera…* (USB: `0`, IP: `rtsp://...`, or a video file) and give each a name and role
+3. **Watch the grid**: detection starts automatically; switch 2×2 / 4×4 / 6×6 and click a tile to enlarge it
+4. **Search history**: *History* tab → enter a number plate → every sighting across your cameras, in order
+
+*File → Camera Source* still works as a shortcut: it adds the source as a camera and enlarges it.
 
 ### 3️⃣ **OCR Setup** (Choose any combination)
 
@@ -164,6 +174,12 @@ All settings are saved in: `~/.Sentrix/settings.json`
 Access via: **Tools → Settings** in the application
 
 ### **Directory Structure** (Enhanced v2.0)
+
+> **Note:** the layout below belongs to the original capture module (`capture/vehicle_capture.py`, used by
+> `process_existing_vehicles.py`). The multi-camera pipeline keeps one representative snapshot per
+> observation under `~/.Sentrix/evidence/` instead – see
+> [Where data is stored](#where-data-is-stored).
+
 ```
 captured_vehicles/
 ├── YYYYMMDD_HHMMSS/              # Timestamped session folders
@@ -360,6 +376,280 @@ Vehicle 3: car (0.63) - 369x375
   }
 }
 ```
+
+## 🎥 Multi-Camera Monitoring & Vehicle History
+
+Sentrix monitors many named cameras at once, follows each vehicle while it is in view, reads its number
+plate when it can, and keeps a searchable history of where and when the vehicle was seen across the
+camera network.
+
+### Running it
+
+```bash
+pip install -r requirements.txt     # the multi-camera upgrade adds no new dependencies
+python main.py                      # or Sentrix.bat / Launch_Sentrix.vbs on Windows
+```
+
+Python 3.10 or newer is required (the desktop code already used 3.10 syntax).
+
+1. Log in as before.
+2. **Cameras → Add Camera…** – enter a name, a source and a role. Repeat for every camera.
+3. The grid starts showing video immediately; detection, tracking and plate reading run in the background.
+4. Use the **Detections**, **Events** and **History** tabs on the right.
+
+Cameras, their tile positions and the chosen grid layout are remembered between runs.
+
+### Camera configuration
+
+*Cameras → Manage Cameras…* lists every camera with its live status and lets you add, edit, remove,
+enable and disable cameras while the app is running. Right-clicking a tile offers the same for that camera.
+
+| Field | Meaning |
+|---|---|
+| **Name** | Shown on the tile, in the event feed, the detections table and the vehicle history. Must be unique. |
+| **Source** | Webcam index (`0`, `1`, …), stream URL (`rtsp://user@192.168.1.10:554/stream`), or a video file path. |
+| **Stream password** | Typed in its own masked field (or as part of the URL). Stored in the operating system keychain, never in `cameras.json`, never shown again, and masked in Sentrix's own log and status messages. |
+| **Location** | Optional free-text description. |
+| **Role** | *Observation only*, *Entry*, *Exit*, *Gate (entry + exit)*, *Junction*, *Parking area*. |
+| **Zone** | Optional crossing line (2 points) or polygon (3+ points), typed as fractions of the picture (`0.10,0.60; 0.90,0.60`) or drawn on a live snapshot with **Draw on snapshot…**. |
+| **AI interval** | Minimum time between AI passes on this camera. Raise it on less important cameras to leave AI capacity for others. |
+| **Capture / preview limit** | Frame-rate cap for decoding and preview. |
+| **Read number plates** | Turn OCR off for cameras that can never see a plate. |
+| **Show detection boxes** | Overlay on/off for this tile. |
+| **Dashboard tile** | Fixed tile number, or *Automatic* (first free tile). |
+
+How roles and zones turn into events:
+
+| Camera role | Crossing line | Polygon zone | No zone |
+|---|---|---|---|
+| Entry | **Entry** when the line is crossed (optionally only in one direction) | **Entry** when a vehicle moves into the zone | Low-confidence **Entry** based on the role alone |
+| Exit | **Exit** when the line is crossed | **Exit** when a vehicle moves into the zone | Low-confidence **Exit** based on the role alone |
+| Gate | Forward crossing = **Entry**, reverse = **Exit** (set *Reverse* to swap) | – | No events |
+| Observation / Junction / Parking | **Zone crossing** | **Zone crossing** | No movement events – only observations |
+
+The position used is the bottom-centre of the vehicle's box (where it touches the road), so draw the line
+across the lane on the road surface. For a line from A to B, *forward* means the vehicle moves from the
+left of the arrow A→B to its right; the zone editor marks that side. The same vehicle raises the same
+event on a camera at most once per cooldown (default 120 s, also across restarts).
+
+### The dashboard
+
+- **Layout buttons** (or *Cameras → Grid Layout*): 2 × 2, 4 × 4, 6 × 6 – switch at any time. With more
+  cameras than tiles, page arrows appear.
+- **Click a tile** to enlarge that camera; click the picture, press **Esc** or use **Back to grid** to
+  return to the layout you came from. The enlarged camera also gets AI passes far more often.
+- **Right-click a tile**: assign a camera to it, open camera settings, enable/disable, add a camera.
+- Each tile shows the camera name, a status dot (green online, amber connecting/reconnecting, red
+  offline, grey disabled), the time of the latest frame and the last plate read there. An offline camera
+  shows the reason on its own tile; the other cameras keep running.
+- Box colours: **green** = plate read reliably, **blue** = vehicle without a reliable plate,
+  **amber** = probable cross-camera match awaiting review, **red** = watchlist hit. `#7` is the
+  camera-local track number. A plate followed by `?` was read but is not confirmed.
+
+### How processing scales
+
+Capture, preview and AI are separate:
+
+- every camera has its own capture thread that keeps only the newest frame (memory does not grow when
+  the rest of the system is slow);
+- the grid just displays those frames – showing 36 tiles starts no extra AI work;
+- **all cameras share one detector and one inference thread**. A scheduler gives each camera a pass no
+  more often than its AI interval; when more is asked than the hardware can do, every camera slows down
+  proportionally instead of some starving. OCR, colour and appearance analysis run on a second thread
+  from a bounded queue, so a slow plate read never stalls detection;
+- when CPU load stays above 90 % the AI intervals are stretched automatically (the toolbar shows
+  *throttled*), and they relax again when load drops.
+
+So adding cameras lowers the AI rate per camera, not the preview frame rate. Measured with
+`tools/evaluate.py benchmark` on the development machine (16 logical cores, no GPU, 16 GB RAM; one
+looping 1280×720 15 fps clip – **your numbers will differ**):
+
+| | Original single-camera loop | Multi-camera, 4 cameras | Multi-camera, 16 cameras |
+|---|---|---|---|
+| Time per frame / AI pass (mean) | 38.8 ms | 29.4 ms | 45.1 ms |
+| Worst frame / pass | 448 ms (OCR inside the loop) | 54 ms | 59 ms |
+| Preview FPS per camera | tied to the loop | 12.7 | 12.7 |
+| AI passes per second | ≤ 25.8 on its one camera | 11.4 total (2.8 per camera) | 16.7 total (1.0 per camera) |
+| Capture-to-result latency | – | 74 ms | 89 ms |
+| Process memory (peak) | – | 0.9 GB | 1.6 GB |
+
+A 36-camera wall has only been exercised with simulated cameras (automated test), not with 36 physical
+streams.
+
+### Identity: confirmed, probable, unresolved
+
+A *track number* (`#7`) is local to one camera. A *vehicle ID* (`veh_…`) is the identity that spans
+cameras. Every observation records how it got its identity:
+
+| State | Meaning | What happens |
+|---|---|---|
+| **Confirmed** | A reliable plate reading equals the plate of a known vehicle, and the vehicle class does not contradict it. | The observation joins that vehicle's history. |
+| **Probable** | Evidence points at a known vehicle but is not proof: a plate one OCR confusion away, or matching appearance + class + colour + plausible timing. | The observation keeps its **own** identity and a reviewable link is stored. Nothing is merged automatically. |
+| **Unresolved** | Not enough evidence, or several look-alike candidates. | The observation keeps its own identity. |
+
+In **History**, probable links are listed under *Probable cross-camera matches* with their evidence;
+**Confirm: same vehicle** merges the two histories, **Reject** keeps them apart. The reviewer's user name
+is recorded. Sentrix has no user roles, so every signed-in user may review.
+
+Appearance alone never confirms an identity: two cars of the same colour and body style look alike to
+any descriptor. Optional travel-time limits between cameras can be set with `camera_travel_times` in
+`settings.json`, e.g. `[{"from": "cam_ab12cd34", "to": "cam_ef56ab78", "min_s": 20, "max_s": 600}]`.
+
+### Plate recognition
+
+1. Plate candidates are located inside the vehicle box (existing `PlateDetector`), then straightened
+   (perspective / skew correction), upscaled and contrast-enhanced.
+2. EasyOCR reads the crop. Its raw output is stored as read.
+3. Readings of the same tracked vehicle are combined by a weighted per-character vote. Agreement raises
+   confidence, but by at most 0.25 over the best single reading – many poor readings never add up to a
+   certain one.
+4. Ambiguous characters (`O`/`0`, `I`/`1`, `B`/`8` …) are settled by the readings first. A character is
+   only swapped afterwards if at most two swaps turn the text into a valid Indian registration with a
+   real state code; such a plate is flagged as corrected and scored lower. Text that fits no known format
+   is kept exactly as read, so special registrations survive.
+5. A plate identifies a vehicle only once it is **reliable** (default: confidence ≥ 0.6 with at least two
+   agreeing readings, or one very strong reading in a valid format). Weaker text is shown with `?` and
+   raises a *Low-confidence plate* event; text below 0.30 is not attached to the vehicle at all.
+6. OCR effort is bounded: it stops once a plate is confirmed, retries only on a clearly better view, and
+   is capped per vehicle.
+
+Other OCR engines are used as fallbacks only when the local result is weak: PaddleOCR (if installed and
+it passes a self-test) and, once per vehicle, a cloud engine. *Settings → Multi-Camera → Cloud OCR
+fallback* chooses between **engines with an API key configured** (default), **all** (also the keyless
+Hugging Face endpoint) and **off**. Cloud fallback sends the plate crop to that provider.
+
+### Vehicle history
+
+The **History** tab searches by plate (partial by default, tick *Exact* for the whole plate), vehicle ID,
+camera, vehicle type, colour, minimum detection / OCR / association confidence and a time range. Leave
+everything empty to list recent vehicles.
+
+Selecting a vehicle shows its first and last sighting, the observed camera sequence and a chronological
+timeline of observations and entry/exit events with camera, plate, OCR and detection confidence,
+association state and track number. Selecting a timeline row shows its evidence snapshot, the individual
+OCR readings and the association evidence. **Export timeline CSV** saves it. Double-clicking an entry in
+the **Events** tab opens the same view for that vehicle.
+
+Without calibrated camera locations Sentrix knows where a vehicle was *observed* and when – it shows the
+camera sequence and the time between sightings, not the roads travelled.
+
+### Where data is stored
+
+| What | Where |
+|---|---|
+| Camera configuration | `~/.Sentrix/cameras.json` |
+| Stream passwords | Operating system keychain (Windows Credential Manager / macOS Keychain) via `keyring` |
+| Vehicle history: vehicles, tracks, observations, every OCR reading, cross-camera links, events, camera health | `~/.Sentrix/sentrix_history.db` (SQLite) |
+| Evidence snapshots (one representative image per observation) | `~/.Sentrix/evidence/<date>/<camera>/` |
+| Cloud copies | DynamoDB tables `Sentrix-observations` and `Sentrix-events` (created automatically next to the existing tables); reliable plate sightings also go to the existing `Sentrix-detections` table so the web dashboard keeps working |
+
+The local database is the source of truth. It exists because the cloud layer alone cannot search partial
+plates and loses unsent data on restart. Uploads to DynamoDB run on a background thread; anything that
+fails stays flagged locally and is retried every minute, including after a restart, so a network or AWS
+outage never interrupts detection. Existing tables, settings and captured-vehicle files are not modified.
+
+All timestamps are stored in UTC and displayed in the timezone set under *Settings → Multi-Camera →
+Display timezone* (empty = this computer's local time).
+
+Snapshots older than the retention period (default 30 days) or beyond the size limit (default 2 GB) are
+deleted automatically; the history records themselves are kept.
+
+### Settings
+
+*Tools → Settings → Multi-Camera* (stored in `~/.Sentrix/settings.json`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `multicam_grid_layout` | `2` | Tiles per side: 2, 4 or 6 |
+| `multicam_default_interval_ms` | `250` | AI interval for newly added cameras (a minimum; under load all cameras slow down together) |
+| `multicam_max_frame_width` | `1280` | Wider frames are downscaled at capture |
+| `display_timezone` | `""` | IANA name such as `Asia/Kolkata`; empty = system local time |
+| `plate_reliable_confidence` | `0.6` | Confidence a plate needs before it identifies a vehicle |
+| `plate_min_confidence` | `0.30` | Weaker OCR text is not recorded as a plate |
+| `ocr_cloud_fallback` | `keyed` | `keyed`, `all` or `off` |
+| `ocr_max_passes_per_track` | `8` | OCR attempts per tracked vehicle |
+| `reid_backend` | `histogram` | `histogram` or `mobilenet` (experimental) |
+| `reid_window_minutes` | `120` | How long a vehicle can still be matched visually |
+| `reid_min_appearance` / `reid_probable_threshold` | `0.80` / `0.78` | Thresholds for suggesting a probable match |
+| `track_max_lost_seconds` | `3.0` | How long a vehicle may be hidden before its track ends |
+| `event_cooldown_seconds` | `120` | De-duplication window for events |
+| `evidence_retention_days` / `evidence_max_mb` | `30` / `2048` | Snapshot retention |
+
+### Measuring accuracy and speed
+
+No labelled footage ships with Sentrix, so **the accuracy of detection, plate reading and cross-camera
+matching on your site has not been measured**. The upgrade changes how readings are combined and how
+identities are decided; it does not replace the detector or OCR models, and it makes no accuracy claim.
+`tools/evaluate.py` measures the original and the new path on the same labelled inputs:
+
+```bash
+python tools/evaluate.py plates    --labels plates.csv            # exact-match rate, character error rate
+python tools/evaluate.py detection --images imgs/ --labels labels/ # precision, recall, AP@0.5
+python tools/evaluate.py tracking  --video clip.mp4 --labels gt.csv # identity switches, MOTA
+python tools/evaluate.py reid      --pairs pairs.csv               # match precision/recall, threshold calibration
+python tools/evaluate.py benchmark --video clip.mp4 --cameras 8    # FPS, latency, CPU, memory
+```
+
+`python tools/evaluate.py --help` documents the label formats. Use footage that covers day and night,
+different distances and angles, cars and motorcycles, blur, glare and partly hidden plates, and tune
+`reid_min_appearance` from the `reid` output before relying on visual matches.
+
+### Tests
+
+```bash
+python -m unittest discover -s tests
+```
+
+190 tests, no extra packages and no AI models needed. They cover camera configuration and credential
+handling, capture failure and recovery, the tracker, plate aggregation, the OCR cascade, cross-camera
+matching and false-match prevention, entry/exit de-duplication, persistence and restart, cloud and
+storage failures, the grid layouts, the dialogs, the history and event views, and the main window end to
+end. They use **simulated cameras and scripted detections** (`tests/helpers.py`): they verify the
+application logic, not recognition accuracy.
+
+### Limitations
+
+- **Accuracy is unverified** on real footage (see above). The detector is still the general-purpose
+  YOLOv8n model and plates are still located with classical image processing, not a trained plate detector.
+- **Visual matching is weak evidence.** The default descriptor compares colour and coarse shape; it cannot
+  separate two similar vehicles and therefore only ever produces *probable* suggestions. The `mobilenet`
+  backend uses generic image features, is uncalibrated, and is experimental.
+- **Make/model** comes from the existing classifier, is an estimate, is requested for cars only and is
+  never used for matching.
+- **Entry/exit needs a drawn line or zone** to be reliable; role-only events are marked low confidence.
+- **Not yet tried with physical cameras or a live AWS account** in this upgrade: it was exercised with
+  video files, simulated streams and an in-memory stand-in for DynamoDB. USB/RTSP capture uses the same
+  OpenCV calls as before.
+- **The web dashboard is unchanged.** It still shows the detections feed (now with camera names). The
+  multi-camera history is not exposed there, because the web API has no authentication.
+- **The S3 / Rekognition "AWS vehicle processing" module is not connected** to the multi-camera pipeline;
+  evidence snapshots stay on this computer and cloud records reference them by local path.
+- **Camera configuration is per computer**; it is not synchronised through the cloud.
+- A plate vote that changes *after* a vehicle was identified raises a *Plate reading changed* event for
+  review; identities are not split automatically.
+- A network camera whose host answers but whose stream hangs can delay other cameras' *connection
+  attempts* by up to 8 s at a time (OpenCV opens streams one at a time); running cameras are unaffected.
+
+### Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Tile says **Offline – Cannot reach host:port** | The camera is off or the address/port is wrong. Sentrix keeps retrying (at most every 30 s) and reconnects by itself. |
+| **Connected … but received no video** | Wrong stream path or credentials. Edit the camera; re-enter the password. |
+| Camera is offline after a restart and worked before | The keychain did not return the password (or is unavailable). Edit the camera and enter the password again. |
+| Webcam does not open | Try another index; close other apps using it. |
+| Boxes lag behind the video, or appear rarely | That camera's AI rate is low. Enlarge it (priority), lower its AI interval, raise the interval of less important cameras, or use a GPU. The toolbar shows the total AI passes per second. |
+| Toolbar shows **throttled (system load)** | CPU is above 90 %; AI passes are spaced out automatically. Disable cameras or lower capture limits. |
+| No plates are read | The plate must be large enough in the picture (roughly 25 px tall or more) – zoom or raise the resolution; check *Read number plates* for that camera and *Enable Plate OCR* in Settings. |
+| Plate shown with `?` | It was read with low confidence and is deliberately not used to identify the vehicle. |
+| Too many / too few probable matches | Tune `reid_min_appearance` and `reid_probable_threshold` using `tools/evaluate.py reid` on your own footage. |
+| No entry/exit events | The camera needs role *Entry*, *Exit* or *Gate* and ideally a line across the lane; check the direction setting. A *Gate* camera needs a line. |
+| The same vehicle raises repeated events | Increase *Event cooldown*. |
+| Times look wrong | Set *Display timezone*. Named zones need the `tzdata` package on Windows (installed with pandas). |
+| Banner **History database unavailable** | `~/.Sentrix/sentrix_history.db` could not be opened; history is kept in memory for this session only. Check disk space and permissions. |
+| Log line **OCR engine PaddleOCR could not read a clean test plate; it will not be used** | The installed PaddleOCR is not working on this machine. Harmless – EasyOCR continues. |
+| Records are not appearing in DynamoDB | Uploads are in the background and retried every minute; local history is complete regardless. Check credentials under *Settings → AWS Cloud DB*. |
+| `WinError 1114` at startup | Start with `python main.py` (or the provided launcher): the AI libraries must load before the UI toolkit. |
 
 ## 🤝 Contributing
 

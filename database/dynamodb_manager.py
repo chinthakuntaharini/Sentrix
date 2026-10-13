@@ -45,7 +45,9 @@ class DynamoDBManager:
                  detections_table: str = "Sentrix-detections",
                  watchlist_table: str = "Sentrix-watchlist",
                  alerts_table: str = "Sentrix-alerts",
-                 vehicles_table: str = "sentrix-vehicles"):
+                 vehicles_table: str = "sentrix-vehicles",
+                 observations_table: str = "Sentrix-observations",
+                 events_table: str = "Sentrix-events"):
 
         self.region = region.strip() if region else "us-east-1"
         self.local_endpoint = local_endpoint
@@ -59,6 +61,9 @@ class DynamoDBManager:
         self.watchlist_table_name = watchlist_table
         self.alerts_table_name = alerts_table
         self.vehicles_table_name = vehicles_table
+        # Multi-camera history (mirrors of the local history store)
+        self.observations_table_name = observations_table
+        self.events_table_name = events_table
 
         # Cache for connectivity check
         self._last_connectivity_check = 0
@@ -355,7 +360,56 @@ class DynamoDBManager:
                 if e.response.get('Error', {}).get('Code') != 'ResourceInUseException':
                     raise
 
+        # 5./6. Multi-camera observation and movement-event tables
+        self._ensure_multicam_tables(dynamodb, existing, billing_mode)
+
         logger.info("All DynamoDB tables verified/created successfully")
+
+    def _ensure_multicam_tables(self, dynamodb, existing, billing_mode):
+        """Create the multi-camera tables. Additive: existing tables are never altered."""
+        def throughput():
+            return {'ReadCapacityUnits': 5, 'WriteCapacityUnits': 5}
+
+        def gsi(name, hash_key):
+            index = {
+                'IndexName': name,
+                'KeySchema': [
+                    {'AttributeName': hash_key,    'KeyType': 'HASH'},
+                    {'AttributeName': 'timestamp', 'KeyType': 'RANGE'},
+                ],
+                'Projection': {'ProjectionType': 'ALL'},
+            }
+            if billing_mode != 'PAY_PER_REQUEST':
+                index['ProvisionedThroughput'] = throughput()
+            return index
+
+        specs = [
+            # Observations: history lookups by plate and by persistent vehicle identity.
+            (self.observations_table_name, 'observation_id',
+             [('PlateIndex', 'plate_norm'), ('VehicleIndex', 'vehicle_id')]),
+            # Entry / exit / zone-crossing events.
+            (self.events_table_name, 'event_id', [('VehicleIndex', 'vehicle_id')]),
+        ]
+        for table_name, hash_key, indexes in specs:
+            if table_name in existing:
+                continue
+            attrs = {hash_key, 'timestamp'} | {key for _, key in indexes}
+            kwargs: Dict[str, Any] = {
+                "TableName": table_name,
+                "KeySchema": [{'AttributeName': hash_key, 'KeyType': 'HASH'}],
+                "AttributeDefinitions": [{'AttributeName': a, 'AttributeType': 'S'} for a in sorted(attrs)],
+                "GlobalSecondaryIndexes": [gsi(name, key) for name, key in indexes],
+            }
+            if billing_mode == 'PAY_PER_REQUEST':
+                kwargs["BillingMode"] = 'PAY_PER_REQUEST'
+            else:
+                kwargs["ProvisionedThroughput"] = throughput()
+            try:
+                dynamodb.create_table(**kwargs)
+                logger.info(f"Created table: {table_name}")
+            except ClientError as e:
+                if e.response.get('Error', {}).get('Code') != 'ResourceInUseException':
+                    raise
 
     # ------------------------------------------------------------------
     # Data Operations: Detections
@@ -425,6 +479,62 @@ class DynamoDBManager:
 
         # Fallback to in-memory buffer scan
         return [d for d in self._buffer if str(d.get('plate_number', '')).upper() == q]
+
+    # ------------------------------------------------------------------
+    # Data Operations: Multi-camera observations & movement events
+    # ------------------------------------------------------------------
+
+    def _put_multicam_item(self, table_name: str, item: Dict[str, Any]) -> None:
+        """Write one mirrored record. Raises on failure so the caller can retry later."""
+        dynamodb = self._get_active_dynamodb()
+        if not dynamodb:
+            raise RuntimeError("No DynamoDB resource available")
+        # Index key attributes must not be empty strings; drop them so the index stays sparse.
+        cleaned = {k: v for k, v in item.items() if v != ""}
+        dynamodb.Table(table_name).put_item(Item=self._serialise(cleaned))
+
+    def save_observation(self, observation: Dict[str, Any]) -> str:
+        """Mirror a multi-camera vehicle observation (keyed by observation_id)."""
+        if not observation.get('observation_id') or not observation.get('timestamp'):
+            raise ValueError("observation_id and timestamp are required")
+        self._put_multicam_item(self.observations_table_name, observation)
+        return observation['observation_id']
+
+    def save_movement_event(self, event: Dict[str, Any]) -> str:
+        """Mirror an entry / exit / zone-crossing event (keyed by event_id)."""
+        if not event.get('event_id') or not event.get('timestamp'):
+            raise ValueError("event_id and timestamp are required")
+        self._put_multicam_item(self.events_table_name, event)
+        return event['event_id']
+
+    def _query_multicam_index(self, table_name: str, index: str, key: str, value: str,
+                              limit: int) -> List[Dict[str, Any]]:
+        try:
+            from boto3.dynamodb.conditions import Key
+            dynamodb = self._get_active_dynamodb()
+            if dynamodb:
+                response = dynamodb.Table(table_name).query(
+                    IndexName=index, KeyConditionExpression=Key(key).eq(value),
+                    ScanIndexForward=True, Limit=limit)
+                return response.get('Items', [])
+        except Exception as e:
+            logger.error(f"Error querying {table_name}.{index}: {e}")
+        return []
+
+    def query_observations_by_plate(self, plate_norm: str, limit: int = 500) -> List[Dict[str, Any]]:
+        """Chronological observations for a normalised plate (letters and digits only)."""
+        plate_norm = ''.join(c for c in str(plate_norm).upper() if c.isalnum())
+        return self._query_multicam_index(self.observations_table_name, 'PlateIndex',
+                                          'plate_norm', plate_norm, limit)
+
+    def query_observations_by_vehicle(self, vehicle_id: str, limit: int = 500) -> List[Dict[str, Any]]:
+        """Chronological observations for a persistent vehicle identity."""
+        return self._query_multicam_index(self.observations_table_name, 'VehicleIndex',
+                                          'vehicle_id', vehicle_id, limit)
+
+    def query_events_by_vehicle(self, vehicle_id: str, limit: int = 500) -> List[Dict[str, Any]]:
+        return self._query_multicam_index(self.events_table_name, 'VehicleIndex',
+                                          'vehicle_id', vehicle_id, limit)
 
     # ------------------------------------------------------------------
     # Data Operations: Watchlist
@@ -505,6 +615,52 @@ class DynamoDBManager:
             logger.error(f"Error saving alert: {e}")
 
         return alert_id
+
+    # ------------------------------------------------------------------
+    # Strict variants (used by the web dashboard)
+    #
+    # The methods above hide failures (they log and return an empty result), which
+    # is right for the detection loop but makes "database unavailable" look like
+    # "no data". These read and write the same tables but raise on failure so a
+    # caller can report the problem. They do not change the methods above.
+    # ------------------------------------------------------------------
+
+    def _require_dynamodb(self):
+        dynamodb = self._get_active_dynamodb()
+        if not dynamodb:
+            raise RuntimeError("No DynamoDB endpoint is reachable")
+        return dynamodb
+
+    def get_recent_detections_strict(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Like get_recent_detections(), but raises when the database cannot be read."""
+        table = self._require_dynamodb().Table(self.detections_table_name)
+        items = table.scan(Limit=limit).get('Items', [])
+        items.sort(key=lambda x: str(x.get('timestamp', '')), reverse=True)
+        return items[:limit]
+
+    def get_watchlist_strict(self) -> List[Dict[str, Any]]:
+        """Like get_watchlist(), but raises when the database cannot be read."""
+        table = self._require_dynamodb().Table(self.watchlist_table_name)
+        return table.scan().get('Items', [])
+
+    def save_watchlist_entry_strict(self, entry: Dict[str, Any]) -> str:
+        """Like save_watchlist_entry() (same sanitising), but raises when the write fails."""
+        if 'entry_id' not in entry or not entry['entry_id']:
+            entry['entry_id'] = str(uuid.uuid4())
+        if 'plate_number' in entry:
+            entry['plate_number'] = ''.join(c for c in str(entry['plate_number']).upper() if c.isalnum())[:12]
+        from datetime import datetime, timezone
+        entry.setdefault('created_at', datetime.now(timezone.utc).isoformat())
+        table = self._require_dynamodb().Table(self.watchlist_table_name)
+        table.put_item(Item=self._serialise(entry))
+        logger.info(f"Saved watchlist entry {entry['entry_id']}")
+        return entry['entry_id']
+
+    def delete_watchlist_entry_strict(self, entry_id: str) -> None:
+        """Like delete_watchlist_entry(), but raises when the delete fails."""
+        table = self._require_dynamodb().Table(self.watchlist_table_name)
+        table.delete_item(Key={'entry_id': entry_id})
+        logger.info(f"Deleted watchlist entry {entry_id}")
 
     # ------------------------------------------------------------------
     # Sync to Cloud

@@ -1,14 +1,14 @@
 {
   "id": "com.sentrix.surveillance.pwa",
-  "name": "Sentrix Surveillance PWA",
+  "name": "Sentrix Vehicle Intelligence",
   "short_name": "Sentrix",
-  "description": "AI-Powered Live Vehicle Surveillance, State Recognition & Traffic Density Analytics",
+  "description": "Vehicle intelligence dashboard: cameras, vehicle records and history, analytics and watchlist.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#070a12",
-  "theme_color": "#070a12",
-  "orientation": "portrait-primary",
+  "background_color": "#f5f6f8",
+  "theme_color": "#ffffff",
+  "orientation": "any",
   "prefer_related_applications": false,
   "icons": [
     {

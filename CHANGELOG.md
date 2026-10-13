@@ -2,6 +2,37 @@
 
 All notable changes to Sentrix will be documented in this file.
 
+## [Unreleased] - Multi-camera monitoring and vehicle history
+
+### Added
+- **Multi-camera engine** (`multicam/`): one capture thread per camera (latest frame only, automatic
+  reconnect), one shared detector with an AI scheduler, and a separate OCR/analysis thread.
+- **Camera management**: add / edit / remove / enable / disable named cameras with role, location,
+  entry/exit line or zone and per-camera processing settings (`Cameras` menu). Stream passwords are kept
+  in the OS keychain.
+- **Monitoring grid**: 2×2, 4×4 and 6×6 layouts switchable at runtime, click to enlarge, per-tile status,
+  tile assignment and paging.
+- **Within-camera tracking** (ByteTrack-style) so a visible vehicle produces one observation, not one per frame.
+- **Cross-camera identity** with *confirmed / probable / unresolved* states; probable matches are
+  reviewable and never merged automatically.
+- **Plate recognition**: crop rectification, evidence-based aggregation of repeated readings, raw OCR
+  output preserved, confidence-gated use of fallback OCR engines.
+- **Entry / exit / zone-crossing events** with de-duplication, an **Events** tab and a **History** tab
+  (plate, vehicle ID, camera, type, colour, confidence and time filters; timeline with evidence snapshots).
+- **Persistent local history** (`~/.Sentrix/sentrix_history.db`) mirrored in the background to new
+  DynamoDB tables `Sentrix-observations` and `Sentrix-events`; snapshot retention.
+- **Evaluation tooling** (`tools/evaluate.py`) and an automated test suite (`tests/`).
+
+### Changed
+- The main window shows the camera grid in place of the single video pane; *File → Camera Source* now
+  adds the source as a camera and enlarges it.
+- The Detections table has a **Camera** column.
+- AI components pre-loaded at startup are handed to the main window instead of being loaded a second time.
+
+### Not changed
+- Login, watchlist, settings, the existing DynamoDB tables, the web dashboard and the deployment scripts
+  work as before. No new Python dependencies.
+
 ## [2.0.0] - 2026-08-13
 
 ### 🚀 **Major Features Added**

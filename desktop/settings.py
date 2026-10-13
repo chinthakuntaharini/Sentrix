@@ -76,6 +76,28 @@ class AppSettings(TypedDict, total=False):
     huggingface_ocr_enabled: bool   # Enable Hugging Face OCR
     paddle_ocr_enabled: bool        # Enable PaddleOCR
 
+    # Multi-camera monitoring
+    aws_dynamodb_observations_table: str
+    aws_dynamodb_events_table: str
+    multicam_grid_layout: int            # tiles per side: 2, 4 or 6
+    multicam_default_interval_ms: int    # default minimum gap between AI passes per camera
+    multicam_max_frame_width: int        # frames wider than this are downscaled at capture
+    display_timezone: str                # IANA name, "" = system local time
+    ocr_cloud_fallback: str              # "keyed" | "all" | "off"
+    ocr_max_passes_per_track: int
+    plate_reliable_confidence: float
+    plate_min_confidence: float          # weaker OCR text is not recorded as a plate at all
+    reid_backend: str                    # "histogram" | "mobilenet"
+    reid_window_minutes: int
+    reid_probable_threshold: float
+    reid_min_appearance: float
+    camera_travel_times: list            # [{"from": id, "to": id, "min_s": n, "max_s": n}]
+    track_max_lost_seconds: float
+    event_cooldown_seconds: int
+    evidence_retention_days: int
+    evidence_max_mb: int
+    web_bridge_enabled: bool             # let the local web dashboard see camera status and previews
+
 
 # Default settings
 DEFAULT_SETTINGS: AppSettings = {
@@ -120,6 +142,28 @@ DEFAULT_SETTINGS: AppSettings = {
     "ocrspace_api_key": os.environ.get("OCRSPACE_API_KEY", ""),
     "huggingface_ocr_enabled": True,
     "paddle_ocr_enabled": True,
+
+    # Multi-camera monitoring
+    "aws_dynamodb_observations_table": os.environ.get("DYNAMODB_OBSERVATIONS_TABLE", "Sentrix-observations"),
+    "aws_dynamodb_events_table": os.environ.get("DYNAMODB_EVENTS_TABLE", "Sentrix-events"),
+    "multicam_grid_layout": 2,
+    "multicam_default_interval_ms": 250,
+    "multicam_max_frame_width": 1280,
+    "display_timezone": "",
+    "ocr_cloud_fallback": "keyed",
+    "ocr_max_passes_per_track": 8,
+    "plate_reliable_confidence": 0.6,
+    "plate_min_confidence": 0.30,
+    "reid_backend": "histogram",
+    "reid_window_minutes": 120,
+    "reid_probable_threshold": 0.78,
+    "reid_min_appearance": 0.80,
+    "camera_travel_times": [],
+    "track_max_lost_seconds": 3.0,
+    "event_cooldown_seconds": 120,
+    "evidence_retention_days": 30,
+    "evidence_max_mb": 2048,
+    "web_bridge_enabled": True,
 }
 
 
@@ -244,6 +288,33 @@ def save_settings(settings: AppSettings) -> bool:
                 temp_path.unlink()
             except Exception:
                 pass
+        return False
+
+
+def update_setting(key: str, value: Any) -> bool:
+    """
+    Persist a single setting without rewriting the rest.
+
+    Only the keys already present in settings.json plus this one are written, so
+    values that currently come from environment variables (.env) are not copied
+    into the file as a side effect.
+    """
+    settings_path = get_settings_path()
+    temp_path = settings_path.with_suffix('.json.tmp')
+    try:
+        data: Dict[str, Any] = {}
+        if settings_path.exists():
+            with open(settings_path, 'r', encoding='utf-8') as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+        data[key] = value
+        with open(temp_path, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        temp_path.replace(settings_path)
+        return True
+    except Exception as e:
+        logger.error(f"Error updating setting {key}: {e}")
         return False
 
 

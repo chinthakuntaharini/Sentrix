@@ -73,9 +73,9 @@ class DataPane(QWidget):
         
         # Main data table
         self.table = QTableWidget()
-        self.table.setColumnCount(6)
+        self.table.setColumnCount(7)
         self.table.setHorizontalHeaderLabels([
-            "Timestamp", "Plate", "Type", "Color", "Make/Model", "Confidence"
+            "Timestamp", "Plate", "Type", "Color", "Make/Model", "Confidence", "Camera"
         ])
         
         # Configure table properties
@@ -92,6 +92,7 @@ class DataPane(QWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)  # Color
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)           # Make/Model
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)  # Confidence
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)  # Camera
         
         layout.addWidget(self.table)
         
@@ -206,6 +207,11 @@ class DataPane(QWidget):
             confidence_item = QTableWidgetItem(confidence_str)
             confidence_item.setFlags(confidence_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.table.setItem(row, 5, confidence_item)
+
+            # Camera (name of the camera the vehicle was seen on)
+            camera_item = QTableWidgetItem(str(detection.get('camera_source') or ''))
+            camera_item.setFlags(camera_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.table.setItem(row, 6, camera_item)
             
             # Apply row styling based on detection properties
             self._apply_row_styling(row, detection, confidence)
