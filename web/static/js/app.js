@@ -179,8 +179,8 @@
       var row = el('tr', {},
         stampCell(record.timestamp),
         el('td', {}, S.plate(record.plate_number)),
-        el('td', { text: S.vehicleText(record) }),
-        el('td', { text: cameraText(record) }),
+        el('td', { 'class': 'cell-text', text: S.vehicleText(record) }),
+        el('td', { 'class': 'cell-text', text: cameraText(record) }),
         el('td', { 'class': 'num', text: confidenceText(record) }),
         el('td', {}, S.statusBadges(record)));
       if (hasPlate(record)) { S.rowLink(row, function () { goHistory(record.plate_number); }); }
@@ -220,7 +220,10 @@
   function loadOverview() {
     var id = ++overview.requestId;
     S.api('/api/overview').then(function (body) {
-      if (id === overview.requestId) { renderOverview(body); }
+      if (id !== overview.requestId) { return; }
+      renderOverview(body);
+      // When the feed last came from the server (it keeps its time while the server is unreachable)
+      S.$('overviewUpdated').textContent = 'Updated ' + S.fmt.time(new Date());
     }).catch(function (error) {
       if (id !== overview.requestId || overview.signature !== null) { return; }   // keep what is shown
       S.$('recentTable').hidden = true;
@@ -232,6 +235,7 @@
     show: function (params, fresh) {
       if (fresh) {
         overview.signature = null;
+        S.$('overviewUpdated').textContent = '';
         S.$('recentTable').hidden = true;
         S.loading(S.$('recentState'), 'Loading activity…');
         S.state(S.$('overviewAlertsState'));
@@ -312,20 +316,20 @@
       row = el('tr', {},
         stampCell(item.timestamp),
         el('td', {}, S.plate(item.plate_number)),
-        el('td', { text: S.vehicleText(item) }),
+        el('td', { 'class': 'cell-text', text: S.vehicleText(item) }),
         el('td', { text: stateText(item) }),
-        el('td', { text: cameraText(item) }),
+        el('td', { 'class': 'cell-text', text: cameraText(item) }),
         el('td', { 'class': 'num', text: confidenceText(item) }),
         el('td', {}, S.statusBadges(item)));
     } else {
       var others = (item.cameras || []).length - 1;
       row = el('tr', {},
         el('td', {}, S.plate(item.plate_number)),
-        el('td', { text: S.vehicleText(item) }),
+        el('td', { 'class': 'cell-text', text: S.vehicleText(item) }),
         el('td', { text: stateText(item) }),
         stampCell(item.first_seen),
         stampCell(item.last_seen),
-        el('td', {}, item.last_camera || DASH, others > 0 ? el('span', { 'class': 'sub', text: '+' + others + ' more' }) : null),
+        el('td', { 'class': 'cell-text' }, item.last_camera || DASH, others > 0 ? el('span', { 'class': 'sub', text: '+' + others + ' more' }) : null),
         el('td', { 'class': 'num', text: S.fmt.number(item.sightings) }),
         el('td', { 'class': 'num', text: S.fmt.percent(item.best_confidence) }),
         el('td', {}, S.statusBadges(item)));
@@ -837,7 +841,7 @@
         el('td', {}, el('a', { href: S.router.href('history', { plate: S.normalisePlate(entry.plate_number) }),
           title: 'Open the history of ' + entry.plate_number }, S.plate(entry.plate_number)),
           entry.is_demo ? [' ', S.badge('Demo', 'warning')] : null),
-        el('td', { text: entry.reason || DASH }),
+        el('td', { 'class': 'cell-text', text: entry.reason || DASH }),
         el('td', { 'class': 'nowrap', text: S.fmt.date(entry.created_at) }),
         el('td', { 'class': 'num', text: S.fmt.number(entry.sightings) }),
         el('td', {}, entry.last_seen ? [S.fmt.dateTime(entry.last_seen),

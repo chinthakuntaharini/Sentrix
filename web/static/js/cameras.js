@@ -886,11 +886,11 @@
       var zone = zoneSummary(camera.zone);
       var message = camera.status.state === 'unknown' ? '' : camera.status.message;
       rows.appendChild(el('tr', {},
-        el('td', {}, el('strong', { text: camera.name }), zone ? el('span', { 'class': 'sub', text: zone }) : null),
+        el('td', { 'class': 'cell-text' }, el('strong', { text: camera.name }), zone ? el('span', { 'class': 'sub', text: zone }) : null),
         el('td', { text: camera.role_label }),
-        el('td', {}, camera.source_kind === 'webcam' ? 'Webcam ' + camera.source : camera.source,
+        el('td', { 'class': 'cell-text' }, camera.source_kind === 'webcam' ? 'Webcam ' + camera.source : camera.source,
           camera.has_password ? el('span', { 'class': 'sub', text: 'Password saved' }) : null),
-        el('td', { text: camera.location || '\u2014' }),
+        el('td', { 'class': 'cell-text', text: camera.location || '\u2014' }),
         el('td', {}, statusBadge(camera.status), message ? el('span', { 'class': 'sub', text: message }) : null),
         el('td', {}, el('label', { 'class': 'check' }, toggle)),
         el('td', { 'class': 'actions' },

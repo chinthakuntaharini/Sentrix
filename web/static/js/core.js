@@ -69,6 +69,7 @@
     S.clear(node);
     node.classList.toggle('state-error', kind === 'error');
     node.hidden = !kind;
+    if (kind) { node.dataset.kind = kind; } else { delete node.dataset.kind; }
     if (!kind) { return; }
     if (title) { node.appendChild(S.el('strong', { text: title })); }
     if (detail) { node.appendChild(S.el('span', { text: detail })); }
@@ -460,6 +461,8 @@
         var section = S.$('view-' + name);
         TITLES[name] = TITLES[name] || section.dataset.title;
         S.$('pageTitle').textContent = TITLES[name];
+        S.$('pageGroup').textContent = section.dataset.group || '';     // which part of the app this is
+        document.body.dataset.route = name;
         document.title = TITLES[name] + ' · Sentrix';
         S.nav.close();
         if (this.current) { window.scrollTo(0, 0); S.$('main').focus({ preventScroll: true }); }

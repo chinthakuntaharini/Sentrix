@@ -18,6 +18,16 @@
     S.clear(host).appendChild(el('div', { 'class': 'state state-inline', text: text || 'No data yet.' }));
   }
 
+  /** A round top for the value scale (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8 or 10 times a power of ten). */
+  function niceMax(value) {
+    var power = Math.pow(10, Math.floor(Math.log10(value)));
+    var steps = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+    for (var i = 0; i < steps.length; i++) {
+      if (value <= steps[i] * power) { return steps[i] * power; }
+    }
+    return 10 * power;
+  }
+
   S.charts = {
     /**
      * Vertical bar chart. items: [{label, value, title}].
@@ -28,18 +38,30 @@
       var max = items.reduce(function (m, item) { return Math.max(m, item.value); }, 0);
       if (!items.length || max <= 0) { emptyNote(host, options.emptyText); return; }
 
-      var W = 480, H = 170, top = 16, bottom = 22, side = 4;
+      // Drawn at the width of its panel, so labels keep the same size on every screen
+      var W = Math.max(280, Math.round(host.clientWidth || 480));
+      var H = 200, top = 20, bottom = 24, left = 30, right = 4;
       var plotH = H - top - bottom;
-      var step = (W - side * 2) / items.length;
-      var barW = Math.max(2, Math.min(36, step * 0.68));
-      var labelEvery = options.labelEvery || Math.max(1, Math.ceil(items.length / 8));
+      var scale = niceMax(max);
+      var step = (W - left - right) / items.length;
+      var barW = Math.max(2, Math.min(40, step * 0.62));
+      var labelEvery = options.labelEvery || Math.max(1, Math.ceil(items.length / Math.max(4, Math.floor(W / 70))));
       var showValues = items.length <= 12;
+      var yOf = function (value) { return top + plotH - (value / scale) * plotH; };
 
       var chart = svg('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': options.label || 'Chart' });
-      chart.appendChild(svg('line', { 'class': 'axis', x1: side, y1: H - bottom + 0.5, x2: W - side, y2: H - bottom + 0.5 }));
+      // Neutral guides at round values, labelled on the left; zero is the axis
+      [scale / 2, scale].forEach(function (value) {
+        if (value !== Math.round(value)) { return; }                 // counts: whole numbers only
+        var y = yOf(value).toFixed(1);
+        chart.appendChild(svg('line', { 'class': 'grid-line', x1: left, y1: y, x2: W - right, y2: y }));
+        chart.appendChild(svg('text', { x: left - 6, y: (Number(y) + 4).toFixed(1), 'text-anchor': 'end' }, S.fmt.number(value)));
+      });
+      chart.appendChild(svg('line', { 'class': 'axis', x1: left, y1: H - bottom + 0.5, x2: W - right, y2: H - bottom + 0.5 }));
+      chart.appendChild(svg('text', { x: left - 6, y: H - bottom + 4, 'text-anchor': 'end' }, '0'));
       items.forEach(function (item, index) {
-        var height = item.value > 0 ? Math.max(2, Math.round((item.value / max) * plotH)) : 0;
-        var x = side + index * step + (step - barW) / 2;
+        var height = item.value > 0 ? Math.max(2, Math.round((item.value / scale) * plotH)) : 0;
+        var x = left + index * step + (step - barW) / 2;
         var y = H - bottom - height;
         var peak = item.value === max;
         if (height > 0) {
@@ -48,8 +70,8 @@
           }, svg('title', {}, item.title || (item.label + ': ' + item.value))));
         }
         if (item.value > 0 && (peak || showValues)) {
-          chart.appendChild(svg('text', { 'class': 'value-label', x: (x + barW / 2).toFixed(1), y: y - 4, 'text-anchor': 'middle' },
-            String(item.value)));
+          chart.appendChild(svg('text', { 'class': 'value-label' + (peak ? ' value-peak' : ''), x: (x + barW / 2).toFixed(1),
+            y: y - 5, 'text-anchor': 'middle' }, String(item.value)));
         }
         if (index % labelEvery === 0) {
           chart.appendChild(svg('text', { x: (x + barW / 2).toFixed(1), y: H - 6, 'text-anchor': 'middle' }, item.label));
@@ -150,7 +172,7 @@
       var row = el('tr', {},
         el('td', {}, S.plate(vehicle.plate_number), vehicle.is_demo ? [' ', S.badge('Demo', 'warning')] : null),
         el('td', { text: state.code && state.code !== 'OTHER' && state.code !== 'UNKNOWN' ? state.name : '—' }),
-        el('td', { text: S.vehicleText(vehicle) }),
+        el('td', { 'class': 'cell-text', text: S.vehicleText(vehicle) }),
         el('td', { 'class': 'num', text: vehicle.streak_days + (vehicle.streak_days === 1 ? ' day' : ' days') }),
         el('td', { 'class': 'num', text: S.fmt.number(vehicle.total_visits) }),
         el('td', { 'class': 'nowrap', text: S.fmt.dateTime(vehicle.last_seen) }));
@@ -186,6 +208,18 @@
     grid.hidden = false;
 
     var days = analytics.daily_volume || [];
+
+    // The figures behind the charts, in one line
+    var strip = S.clear(S.$('analyticsSummary'));
+    [['Detections', S.fmt.number(summary.total_detections)],
+      ['Distinct plates', S.fmt.number(summary.unique_vehicles)],
+      ['Known vehicles', S.fmt.number(summary.known_residents)],
+      ['Visitors', S.fmt.number(summary.visitors)],
+      ['Watchlist alerts', S.fmt.number(summary.watchlist_alerts)],
+      ['Busiest hour', summary.has_peak ? summary.peak_hour : '—']
+    ].forEach(function (pair) {
+      strip.appendChild(el('div', {}, el('dt', { text: pair[0] }), el('dd', { text: pair[1] })));
+    });
     S.charts.bars(S.$('chartDaily'), days.map(function (day) {
       var date = day.date + 'T00:00:00';
       return { label: S.fmt.shortDay(date), value: day.count, title: S.fmt.date(date) + ': ' + day.count + ' detections' };

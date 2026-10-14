@@ -5,20 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Sentrix - Vehicle Intelligence</title>
   <meta name="description" content="Sentrix vehicle intelligence dashboard: cameras, vehicle records, history, analytics and watchlist.">
+  <meta name="color-scheme" content="dark">
 
   <!-- PWA metadata -->
   <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="#ffffff">
+  <meta name="theme-color" content="#111315">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Sentrix">
-  <link rel="apple-touch-icon" sizes="192x192" href="/static/icons/icon-192.png">
-  <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png', v=asset_version) }}">
+  <link rel="icon" type="image/png" sizes="64x64" href="{{ url_for('static', filename='brand/favicon.png', v=asset_version) }}">
 
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
 </head>
-<body data-version="{{ asset_version }}">
+<body data-version="{{ asset_version }}" data-route="">
 
   <!-- Icon sprite: one simple line-icon set, used everywhere via <use> -->
   <svg class="sprite" aria-hidden="true" focusable="false">
@@ -61,24 +62,37 @@
     <!-- Navigation: sidebar on desktop, drawer on small screens -->
     <aside class="sidebar" id="sidebar" aria-label="Main navigation">
       <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-watchlist"/></svg>
-        <div>
-          <div class="brand-name">Sentrix</div>
-          <div class="brand-sub">Vehicle intelligence</div>
+        <img class="brand-mark" src="{{ url_for('static', filename='brand/sentrix-emblem.png', v=asset_version) }}" alt="" width="38" height="38">
+        <div class="brand-text">
+          <img class="brand-word" src="{{ url_for('static', filename='brand/sentrix-wordmark.png', v=asset_version) }}" alt="Sentrix" width="112" height="25">
+          <span class="brand-tag">Vehicle Surveillance</span>
         </div>
       </div>
-      <nav>
-        <ul class="nav">
+
+      <nav class="sidebar-nav" aria-label="Sections">
+        <p class="nav-group" id="navMonitor">Monitor</p>
+        <ul class="nav" aria-labelledby="navMonitor">
           <li><a href="#/overview" data-route="overview"><svg class="icon" aria-hidden="true"><use href="#i-overview"/></svg><span>Overview</span></a></li>
           <li><a href="#/cameras" data-route="cameras"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg><span>Live Cameras</span></a></li>
+        </ul>
+        <p class="nav-group" id="navInvestigate">Investigate</p>
+        <ul class="nav" aria-labelledby="navInvestigate">
           <li><a href="#/records" data-route="records"><svg class="icon" aria-hidden="true"><use href="#i-records"/></svg><span>Vehicle Records</span></a></li>
           <li><a href="#/history" data-route="history"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span>Vehicle History</span></a></li>
+        </ul>
+        <p class="nav-group" id="navIntelligence">Intelligence</p>
+        <ul class="nav" aria-labelledby="navIntelligence">
           <li><a href="#/analytics" data-route="analytics"><svg class="icon" aria-hidden="true"><use href="#i-analytics"/></svg><span>Analytics</span></a></li>
           <li><a href="#/watchlist" data-route="watchlist"><svg class="icon" aria-hidden="true"><use href="#i-watchlist"/></svg><span>Watchlist &amp; Alerts</span></a></li>
+        </ul>
+        <p class="nav-group" id="navSystem">System</p>
+        <ul class="nav" aria-labelledby="navSystem">
           <li><a href="#/settings" data-route="settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>Cameras &amp; System</span></a></li>
         </ul>
       </nav>
+
       <div class="sidebar-foot">
+        <span class="sidebar-foot-label">Data source</span>
         <div class="data-status" id="dataStatus" data-state="loading">
           <span class="dot" aria-hidden="true"></span>
           <span id="dataStatusText">Checking data source</span>
@@ -92,13 +106,16 @@
         <button type="button" class="icon-btn menu-btn" id="menuButton" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">
           <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
         </button>
-        <h1 class="page-title" id="pageTitle">Overview</h1>
+        <div class="page-heading">
+          <span class="page-eyebrow" id="pageGroup"></span>
+          <h1 class="page-title" id="pageTitle">Overview</h1>
+        </div>
         <form class="quick-search" id="quickSearch" role="search">
           <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-          <input type="search" id="quickSearchInput" placeholder="Find a number plate" aria-label="Find a number plate" autocomplete="off" maxlength="16" spellcheck="false">
+          <input type="search" id="quickSearchInput" placeholder="Look up a number plate" aria-label="Find a number plate" autocomplete="off" maxlength="16" spellcheck="false">
         </form>
         <div class="topbar-actions">
-          <span class="badge badge-warning" id="offlineBadge" hidden>Offline</span>
+          <span class="badge badge-danger" id="offlineBadge" hidden><span class="dot" aria-hidden="true"></span>Offline</span>
           <button type="button" class="icon-btn" id="soundButton" aria-pressed="true" aria-label="Alert sound is on" title="Alert sound">
             <svg class="icon" aria-hidden="true"><use id="soundIcon" href="#i-bell"/></svg>
           </button>
@@ -113,39 +130,45 @@
       <main id="main" tabindex="-1">
 
         <!-- Sign-in (only shown when the server requires an access token) -->
-        <section class="view view-narrow" id="view-signin" data-title="Sign in" hidden>
-          <article class="panel">
-            <header class="panel-head"><h2>Sign in</h2></header>
-            <p class="muted">This dashboard is protected. Enter the access token configured on the server.</p>
-            <form id="signinForm" class="form" novalidate>
-              <label class="field"><span class="field-label">Access token</span>
-                <input type="password" id="signinToken" class="input" autocomplete="current-password" required>
-              </label>
-              <p class="field-error" id="signinError" role="alert" hidden></p>
-              <div class="form-actions"><button type="submit" class="btn btn-primary">Sign in</button></div>
-            </form>
-          </article>
+        <section class="view view-signin" id="view-signin" data-title="Sign in" data-group="Access" hidden>
+          <div class="signin">
+            <img class="signin-logo" src="{{ url_for('static', filename='brand/sentrix-logo.png', v=asset_version) }}" alt="Sentrix Vehicle Surveillance" width="260" height="206">
+            <article class="panel signin-panel">
+              <header class="panel-head"><h2>Sign in</h2></header>
+              <p class="muted">This dashboard is protected. Enter the access token configured on the server.</p>
+              <form id="signinForm" class="form" novalidate>
+                <label class="field"><span class="field-label">Access token</span>
+                  <input type="password" id="signinToken" class="input" autocomplete="current-password" required>
+                </label>
+                <p class="field-error" id="signinError" role="alert" hidden></p>
+                <div class="form-actions"><button type="submit" class="btn btn-primary btn-block">Sign in</button></div>
+              </form>
+            </article>
+          </div>
         </section>
 
-        <!-- 1. Overview -->
-        <section class="view" id="view-overview" data-title="Overview" hidden>
-          <div class="kpi-grid">
-            <article class="kpi"><div class="kpi-label">Vehicle detections</div><div class="kpi-value" id="kpiTotal">&ndash;</div><div class="kpi-note" id="kpiTotalNote"></div></article>
-            <article class="kpi"><div class="kpi-label">Unique number plates</div><div class="kpi-value" id="kpiPlates">&ndash;</div><div class="kpi-note">Recognised plates</div></article>
-            <article class="kpi"><div class="kpi-label">Known vehicles</div><div class="kpi-value" id="kpiKnown">&ndash;</div><div class="kpi-note">Seen on 3+ consecutive days</div></article>
-            <article class="kpi"><div class="kpi-label">Visitors</div><div class="kpi-value" id="kpiVisitors">&ndash;</div><div class="kpi-note">All other plates</div></article>
-            <article class="kpi"><div class="kpi-label">Watchlist alerts</div><div class="kpi-value" id="kpiAlerts">&ndash;</div><div class="kpi-note">In the loaded records</div></article>
-            <article class="kpi"><div class="kpi-label">Cameras online</div><div class="kpi-value" id="kpiCameras">&ndash;</div><div class="kpi-note" id="kpiCamerasNote"></div></article>
+        <!-- 1. Overview: key figures, the live detection feed, alerts and traffic -->
+        <section class="view view-overview" id="view-overview" data-title="Overview" data-group="Monitor" hidden>
+          <div class="kpi-band">
+            <div class="kpi"><span class="kpi-label">Vehicle detections</span><span class="kpi-value" id="kpiTotal">&ndash;</span><span class="kpi-note" id="kpiTotalNote"></span></div>
+            <div class="kpi"><span class="kpi-label">Unique number plates</span><span class="kpi-value" id="kpiPlates">&ndash;</span><span class="kpi-note">Recognised plates</span></div>
+            <div class="kpi"><span class="kpi-label">Known vehicles</span><span class="kpi-value" id="kpiKnown">&ndash;</span><span class="kpi-note">3+ consecutive days</span></div>
+            <div class="kpi"><span class="kpi-label">Visitors</span><span class="kpi-value" id="kpiVisitors">&ndash;</span><span class="kpi-note">All other plates</span></div>
+            <div class="kpi kpi-alert"><span class="kpi-label">Watchlist alerts</span><span class="kpi-value" id="kpiAlerts">&ndash;</span><span class="kpi-note">In the loaded records</span></div>
+            <div class="kpi"><span class="kpi-label">Cameras online</span><span class="kpi-value" id="kpiCameras">&ndash;</span><span class="kpi-note" id="kpiCamerasNote"></span></div>
           </div>
 
-          <div class="grid grid-main">
-            <article class="panel">
+          <div class="overview-layout">
+            <article class="panel panel-flush panel-feed">
               <header class="panel-head">
-                <h2>Recent activity</h2>
-                <a class="link" href="#/records?view=detections">All detections</a>
+                <div class="panel-title">
+                  <h2>Live detection feed</h2>
+                  <span class="panel-sub" id="overviewUpdated"></span>
+                </div>
+                <a class="btn btn-quiet btn-sm" href="#/records?view=detections">All detections<svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></a>
               </header>
               <div class="table-wrap">
-                <table class="table table-click" id="recentTable">
+                <table class="table table-click table-feed" id="recentTable">
                   <thead><tr><th scope="col">Time</th><th scope="col">Plate</th><th scope="col">Vehicle</th><th scope="col">Camera</th><th scope="col" class="num">OCR confidence</th><th scope="col">Status</th></tr></thead>
                   <tbody></tbody>
                 </table>
@@ -153,21 +176,23 @@
               <div class="state" id="recentState"></div>
             </article>
 
-            <article class="panel">
-              <header class="panel-head">
-                <h2>Recent watchlist alerts</h2>
-                <a class="link" href="#/watchlist">Watchlist</a>
-              </header>
-              <ul class="list" id="overviewAlerts"></ul>
-              <div class="state" id="overviewAlertsState"></div>
-            </article>
+            <div class="overview-rail">
+              <article class="panel panel-alerts">
+                <header class="panel-head">
+                  <h2>Watchlist alerts</h2>
+                  <a class="link" href="#/watchlist">Watchlist</a>
+                </header>
+                <ul class="list list-alerts" id="overviewAlerts"></ul>
+                <div class="state" id="overviewAlertsState"></div>
+              </article>
+              <article class="panel">
+                <header class="panel-head"><h2>Traffic by hour</h2><span class="panel-note" id="overviewPeak"></span></header>
+                <div class="chart" id="overviewHourly"></div>
+              </article>
+            </div>
           </div>
 
-          <div class="grid grid-3">
-            <article class="panel">
-              <header class="panel-head"><h2>Peak traffic hours</h2><span class="muted" id="overviewPeak"></span></header>
-              <div class="chart" id="overviewHourly"></div>
-            </article>
+          <div class="grid grid-2">
             <article class="panel">
               <header class="panel-head"><h2>Registration states</h2><a class="link" href="#/analytics">Analytics</a></header>
               <div id="overviewStates"></div>
@@ -180,8 +205,8 @@
         </section>
 
         <!-- 2. Live Cameras -->
-        <section class="view" id="view-cameras" data-title="Live Cameras" hidden>
-          <div class="toolbar">
+        <section class="view" id="view-cameras" data-title="Live Cameras" data-group="Monitor" hidden>
+          <div class="toolbar toolbar-band">
             <div class="segmented" role="group" aria-label="Grid layout" id="gridLayout">
               <button type="button" data-grid="2" aria-pressed="true">2 &times; 2</button>
               <button type="button" data-grid="4" aria-pressed="false">4 &times; 4</button>
@@ -192,130 +217,134 @@
               <span id="cameraPageLabel"></span>
               <button type="button" class="icon-btn" id="cameraNext" aria-label="Next page"><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
             </div>
-            <label class="check"><input type="checkbox" id="overlayToggle" checked><span>Detection boxes</span></label>
+            <label class="check check-switch"><input type="checkbox" id="overlayToggle" checked><span>Detection boxes</span></label>
             <span class="spacer"></span>
-            <span class="muted" id="cameraSummary"></span>
-            <a class="btn btn-secondary btn-sm" href="#/settings">Manage cameras</a>
+            <span class="toolbar-note" id="cameraSummary"></span>
+            <a class="btn btn-secondary btn-sm" href="#/settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>Manage cameras</span></a>
           </div>
           <div class="state" id="cameraNotice" hidden></div>
           <div class="camera-single" id="cameraSingle" hidden>
-            <div class="toolbar">
+            <div class="toolbar camera-single-bar">
               <button type="button" class="btn btn-secondary btn-sm" id="cameraBack"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg><span>Back to grid</span></button>
-              <strong id="cameraSingleName"></strong>
+              <strong class="camera-single-name" id="cameraSingleName"></strong>
               <span class="badge" id="cameraSingleStatus"></span>
               <span class="spacer"></span>
-              <span class="muted" id="cameraSingleMeta"></span>
+              <span class="toolbar-note" id="cameraSingleMeta"></span>
             </div>
             <div class="camera-stage" id="cameraStage"></div>
           </div>
           <div class="camera-grid" id="cameraGrid" data-size="2"></div>
         </section>
 
-        <!-- 3. Vehicle Records -->
-        <section class="view" id="view-records" data-title="Vehicle Records" hidden>
-          <form class="filters" id="recordFilters" novalidate>
-            <label class="field field-grow"><span class="field-label">Search</span>
-              <span class="input-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-                <input type="search" class="input" id="recordSearch" placeholder="Plate, make, model, type, state or camera" autocomplete="off" maxlength="80" spellcheck="false"></span>
-            </label>
-            <label class="field"><span class="field-label">Type</span><select class="input" id="recordType"><option value="">All types</option></select></label>
-            <label class="field"><span class="field-label">State</span><select class="input" id="recordState"><option value="">All states</option></select></label>
-            <label class="field"><span class="field-label">Camera</span><select class="input" id="recordCamera"><option value="">All cameras</option></select></label>
-            <label class="field"><span class="field-label">Status</span>
-              <select class="input" id="recordStatus">
-                <option value="">All</option><option value="known">Known vehicles</option><option value="visitor">Visitors</option><option value="watchlist">Watchlist</option>
-              </select>
-            </label>
-            <div class="field"><span class="field-label">Show</span>
-              <div class="segmented" role="group" aria-label="Rows" id="recordView">
+        <!-- 3. Vehicle Records: one workbench - filters, table, paging -->
+        <section class="view" id="view-records" data-title="Vehicle Records" data-group="Investigate" hidden>
+          <article class="panel panel-flush workbench">
+            <div class="workbench-head">
+              <div class="segmented" role="group" aria-label="Show one row per vehicle or per detection" id="recordView">
                 <button type="button" data-view="vehicles" aria-pressed="true">Vehicles</button>
                 <button type="button" data-view="detections" aria-pressed="false">Detections</button>
               </div>
+              <span class="workbench-note">One row per vehicle, or one row per detection</span>
             </div>
-            <button type="button" class="btn btn-secondary" id="recordReset">Reset</button>
-          </form>
-          <article class="panel panel-flush">
+            <form class="filters filters-band" id="recordFilters" novalidate>
+              <label class="field field-grow"><span class="field-label">Search</span>
+                <span class="input-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+                  <input type="search" class="input" id="recordSearch" placeholder="Plate, make, model, type, state or camera" autocomplete="off" maxlength="80" spellcheck="false"></span>
+              </label>
+              <label class="field"><span class="field-label">Type</span><select class="input" id="recordType"><option value="">All types</option></select></label>
+              <label class="field"><span class="field-label">State</span><select class="input" id="recordState"><option value="">All states</option></select></label>
+              <label class="field"><span class="field-label">Camera</span><select class="input" id="recordCamera"><option value="">All cameras</option></select></label>
+              <label class="field"><span class="field-label">Status</span>
+                <select class="input" id="recordStatus">
+                  <option value="">All</option><option value="known">Known vehicles</option><option value="visitor">Visitors</option><option value="watchlist">Watchlist</option>
+                </select>
+              </label>
+              <button type="button" class="btn btn-quiet" id="recordReset"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>Reset</span></button>
+            </form>
             <div class="table-wrap">
               <table class="table table-click" id="recordsTable"><thead></thead><tbody></tbody></table>
             </div>
             <div class="state" id="recordsState"></div>
             <footer class="table-foot">
-              <span class="muted" id="recordsCount"></span>
-              <label class="check"><input type="checkbox" id="recordsAuto" checked><span>Refresh automatically</span></label>
+              <span class="table-count" id="recordsCount"></span>
+              <label class="check check-switch"><input type="checkbox" id="recordsAuto" checked><span>Refresh automatically</span></label>
               <span class="spacer"></span>
               <div class="pager" id="recordsPager"></div>
             </footer>
           </article>
         </section>
 
-        <!-- 4. Vehicle History -->
-        <section class="view" id="view-history" data-title="Vehicle History" hidden>
-          <form class="filters" id="historyForm" novalidate>
-            <label class="field field-grow"><span class="field-label">Number plate</span>
+        <!-- 4. Vehicle History: look-up bar, then the vehicle file beside its timeline -->
+        <section class="view" id="view-history" data-title="Vehicle History" data-group="Investigate" hidden>
+          <form class="filters filters-band lookup-band" id="historyForm" novalidate>
+            <label class="field field-grow field-plate"><span class="field-label">Number plate</span>
               <input type="search" class="input input-plate" id="historyPlate" placeholder="e.g. TS09AB1234" autocomplete="off" maxlength="16" spellcheck="false" required>
               <span class="field-hint" id="historyPlateHint"></span>
             </label>
             <label class="field"><span class="field-label">From</span><input type="datetime-local" class="input" id="historyFrom"></label>
             <label class="field"><span class="field-label">To</span><input type="datetime-local" class="input" id="historyTo"></label>
             <label class="field"><span class="field-label">Camera</span><select class="input" id="historyCamera"><option value="">All cameras</option></select></label>
-            <button type="submit" class="btn btn-primary">Show history</button>
+            <button type="submit" class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>Show history</span></button>
           </form>
           <div class="state" id="historyState"></div>
-          <div id="historyResult" hidden>
-            <article class="panel" id="historySummary"></article>
-            <article class="panel">
-              <header class="panel-head">
-                <h2>Timeline</h2>
-                <div class="legend" aria-label="Legend">
-                  <span class="badge badge-success">Confirmed plate</span>
-                  <span class="badge badge-neutral">Plate text match</span>
-                  <span class="badge badge-warning">Not confirmed</span>
-                </div>
-              </header>
-              <ol class="timeline" id="historyTimeline"></ol>
-            </article>
-            <article class="panel" id="historyInferred" hidden>
-              <header class="panel-head"><h2>Possible cross-camera matches</h2></header>
-              <p class="muted">Suggested from appearance, vehicle type and timing. These are estimates, not confirmed identifications &ndash; they may be different vehicles.</p>
-              <div id="historyInferredList"></div>
-            </article>
+          <div class="history-layout" id="historyResult" hidden>
+            <article class="panel dossier" id="historySummary"></article>
+            <div class="history-main">
+              <article class="panel">
+                <header class="panel-head">
+                  <h2>Timeline</h2>
+                  <div class="legend" aria-label="Legend">
+                    <span class="badge badge-success">Confirmed plate</span>
+                    <span class="badge badge-neutral">Plate text match</span>
+                    <span class="badge badge-warning">Not confirmed</span>
+                  </div>
+                </header>
+                <ol class="timeline" id="historyTimeline"></ol>
+              </article>
+              <article class="panel" id="historyInferred" hidden>
+                <header class="panel-head"><h2>Possible cross-camera matches</h2></header>
+                <p class="muted">Suggested from appearance, vehicle type and timing. These are estimates, not confirmed identifications &ndash; they may be different vehicles.</p>
+                <div id="historyInferredList"></div>
+              </article>
+            </div>
           </div>
         </section>
 
         <!-- 5. Analytics -->
-        <section class="view" id="view-analytics" data-title="Analytics" hidden>
+        <section class="view" id="view-analytics" data-title="Analytics" data-group="Intelligence" hidden>
           <div class="state" id="analyticsState"></div>
-          <div class="grid grid-2" id="analyticsGrid">
-            <article class="panel">
-              <header class="panel-head"><h2>Traffic volume by day</h2><span class="muted" id="dailyNote"></span></header>
-              <div class="chart" id="chartDaily"></div>
+          <div class="analytics-grid" id="analyticsGrid">
+            <dl class="stat-strip span-all" id="analyticsSummary"></dl>
+            <article class="panel span-all">
+              <header class="panel-head"><h2>Traffic volume by day</h2><span class="panel-note" id="dailyNote"></span></header>
+              <div class="chart chart-wide" id="chartDaily"></div>
             </article>
             <article class="panel">
-              <header class="panel-head"><h2>Peak traffic hours</h2><span class="muted" id="hourlyNote"></span></header>
+              <header class="panel-head"><h2>Peak traffic hours</h2><span class="panel-note" id="hourlyNote"></span></header>
               <div class="chart" id="chartHourly"></div>
-            </article>
-            <article class="panel">
-              <header class="panel-head"><h2>Vehicle types</h2></header>
-              <div id="chartTypes"></div>
             </article>
             <article class="panel">
               <header class="panel-head"><h2>Known vehicles and visitors</h2></header>
               <div class="donut-wrap" id="chartKnown"></div>
             </article>
             <article class="panel">
-              <header class="panel-head"><h2>Registration states</h2><span class="muted">Select a state to see its vehicles</span></header>
+              <header class="panel-head"><h2>Registration states</h2><span class="panel-note">Select a state to see its vehicles</span></header>
               <div id="chartStates"></div>
             </article>
             <article class="panel">
-              <header class="panel-head"><h2>Activity by camera</h2></header>
+              <header class="panel-head"><h2>Activity by camera</h2><span class="panel-note">Select a camera to see its detections</span></header>
               <div id="chartCameras"></div>
+            </article>
+            <article class="panel">
+              <header class="panel-head"><h2>Vehicle types</h2></header>
+              <div id="chartTypes"></div>
             </article>
             <article class="panel">
               <header class="panel-head"><h2>Vehicle colours</h2></header>
               <div id="chartColours"></div>
             </article>
-            <article class="panel panel-span">
-              <header class="panel-head"><h2>Known vehicles</h2><span class="muted">Recorded on three or more consecutive days</span></header>
+            <article class="panel span-all">
+              <header class="panel-head"><h2>Known vehicles</h2><span class="panel-note">Recorded on three or more consecutive days</span></header>
               <div class="table-wrap">
                 <table class="table table-click" id="knownTable">
                   <thead><tr><th scope="col">Plate</th><th scope="col">State</th><th scope="col">Vehicle</th><th scope="col" class="num">Longest streak</th><th scope="col" class="num">Detections</th><th scope="col">Last seen</th></tr></thead>
@@ -328,18 +357,20 @@
         </section>
 
         <!-- 6. Watchlist and Alerts -->
-        <section class="view" id="view-watchlist" data-title="Watchlist &amp; Alerts" hidden>
-          <div class="grid grid-main">
-            <article class="panel">
-              <header class="panel-head"><h2>Watchlist</h2><span class="muted" id="watchlistCount"></span></header>
-              <form class="form-inline" id="watchlistForm" novalidate>
-                <label class="field"><span class="field-label">Number plate</span>
+        <section class="view" id="view-watchlist" data-title="Watchlist &amp; Alerts" data-group="Intelligence" hidden>
+          <div class="watch-layout">
+            <article class="panel panel-flush">
+              <header class="panel-head panel-head-pad">
+                <h2>Watchlist</h2><span class="panel-note" id="watchlistCount"></span>
+              </header>
+              <form class="form-inline filters-band" id="watchlistForm" novalidate>
+                <label class="field field-plate-sm"><span class="field-label">Number plate</span>
                   <input type="text" class="input input-plate" id="watchPlate" placeholder="TS09AB1234" maxlength="16" autocomplete="off" spellcheck="false" required></label>
                 <label class="field field-grow"><span class="field-label">Reason</span>
                   <input type="text" class="input" id="watchReason" placeholder="Why is this vehicle flagged?" maxlength="200" autocomplete="off"></label>
                 <button type="submit" class="btn btn-primary" id="watchAdd"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add</span></button>
               </form>
-              <p class="field-error" id="watchError" role="alert" hidden></p>
+              <p class="field-error field-error-band" id="watchError" role="alert" hidden></p>
               <div class="table-wrap">
                 <table class="table" id="watchTable">
                   <thead><tr><th scope="col">Plate</th><th scope="col">Reason</th><th scope="col">Added</th><th scope="col" class="num">Sightings</th><th scope="col">Last seen</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
@@ -348,19 +379,19 @@
               </div>
               <div class="state" id="watchState"></div>
             </article>
-            <article class="panel">
-              <header class="panel-head"><h2>Recent alerts</h2><span class="muted">Sightings of flagged vehicles</span></header>
-              <ul class="list" id="alertList"></ul>
+            <article class="panel panel-alerts">
+              <header class="panel-head"><h2>Recent alerts</h2><span class="panel-note">Sightings of flagged vehicles</span></header>
+              <ul class="list list-alerts list-sightings" id="alertList"></ul>
               <div class="state" id="alertState"></div>
             </article>
           </div>
         </section>
 
         <!-- 7. Cameras and System -->
-        <section class="view" id="view-settings" data-title="Cameras &amp; System" hidden>
-          <article class="panel">
-            <header class="panel-head">
-              <h2>Cameras</h2>
+        <section class="view" id="view-settings" data-title="Cameras &amp; System" data-group="System" hidden>
+          <article class="panel panel-flush">
+            <header class="panel-head panel-head-pad">
+              <div class="panel-title"><h2>Cameras</h2><span class="panel-sub">Shared with the desktop app on the monitoring computer</span></div>
               <button type="button" class="btn btn-primary btn-sm" id="cameraAdd"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add camera</span></button>
             </header>
             <div class="state" id="cameraAdminNotice" hidden></div>
