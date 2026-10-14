@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QThread, pyqtSlot
 from PyQt6.QtGui import QFont, QIcon
 
-from desktop import theme
+from desktop import branding, theme
 from desktop.settings import AppSettings, save_settings
 from desktop.auth.cognito_manager import CognitoAuthManager, UserNotConfirmedError
 
@@ -320,18 +320,27 @@ class LoginWindow(QDialog):
         h_layout.setContentsMargins(0, 0, 0, 0)
         h_layout.setSpacing(2)
 
-        title = QLabel("Sentrix")
-        title.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        theme.set_tone(title, "")
+        # The Sentrix logo (mark, wordmark and tagline); plain text if the artwork is missing
+        logo = branding.logo_pixmap(200)
+        if not logo.isNull():
+            title = QLabel()
+            title.setPixmap(logo)
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            title.setAccessibleName("Sentrix - Vehicle Surveillance")
+            h_layout.addWidget(title)
+        else:
+            title = QLabel("Sentrix")
+            title.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            theme.set_tone(title, "")
 
-        subtitle = QLabel("Vehicle Surveillance & AI Intelligence")
-        subtitle.setFont(QFont("Segoe UI", 10))
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        theme.set_tone(subtitle, "muted")
+            subtitle = QLabel("Vehicle Surveillance & AI Intelligence")
+            subtitle.setFont(QFont("Segoe UI", 10))
+            subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            theme.set_tone(subtitle, "muted")
 
-        h_layout.addWidget(title)
-        h_layout.addWidget(subtitle)
+            h_layout.addWidget(title)
+            h_layout.addWidget(subtitle)
         main_layout.addWidget(header)
 
         # Stacked Widget for Auth Views

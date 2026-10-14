@@ -19,9 +19,9 @@ from PyQt6.QtWidgets import (QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QBu
                              QMenu, QMessageBox, QSystemTrayIcon, QStatusBar, QFrame, QToolButton,
                              QLabel, QSplitter, QInputDialog, QFileDialog, QTabWidget, QSizePolicy)
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QPixmap, QShortcut
+from PyQt6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
 
-from desktop import icons, theme
+from desktop import branding, icons, theme
 from desktop.settings import AppSettings
 
 logger = logging.getLogger(__name__)
@@ -91,13 +91,8 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1200, 800)
         self.resize(1600, 1000)
         
-        try:
-            import os
-            icon_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sentrix_icon.ico")
-            if os.path.exists(icon_path):
-                self.setWindowIcon(QIcon(icon_path))
-        except Exception:
-            pass
+        # The Sentrix logo mark (title bar, taskbar, Alt+Tab and the About box)
+        self.setWindowIcon(branding.app_icon())
         
         # Header, toolbar, the camera / evidence workspace, and the status footer, top to bottom
         central_widget = QWidget()
@@ -205,7 +200,8 @@ class MainWindow(QMainWindow):
         row.setSpacing(0)
 
         logo = QLabel()
-        logo.setPixmap(icons.pixmap("logo", theme.ACCENT, 24))
+        logo.setPixmap(branding.emblem_pixmap(34))
+        logo.setToolTip("Sentrix Vehicle Surveillance")
         row.addWidget(logo)
         row.addSpacing(10)
         brand = QLabel("SENTRIX")
@@ -603,11 +599,8 @@ class MainWindow(QMainWindow):
         
         self.system_tray = QSystemTrayIcon(self)
         
-        # Use a simple icon (in a real implementation, we'd use a proper icon file)
-        pixmap = QPixmap(16, 16)
-        pixmap.fill(Qt.GlobalColor.blue)
-        icon = QIcon(pixmap)
-        self.system_tray.setIcon(icon)
+        # The Sentrix logo mark
+        self.system_tray.setIcon(branding.app_icon())
         
         self.system_tray.setToolTip("Sentrix Vehicle Surveillance")
         self.system_tray.show()

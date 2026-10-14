@@ -19,8 +19,6 @@ from desktop import theme
 
 # Path data only; stroke styling is added by _svg().
 _PATHS: Dict[str, str] = {
-    "logo": '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" fill="{c}"/>'
-            '<path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
     "live": '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.6"/>'
             '<path d="M3 17l5-5 4 4 3-3 6 6"/>',
     "bell": '<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9z"/><path d="M10.3 20.5a2 2 0 0 0 3.4 0"/>',
