@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateTimeE
                              QLineEdit, QMessageBox, QPushButton, QSplitter, QTableWidget,
                              QTableWidgetItem, QVBoxLayout, QWidget)
 
+from desktop import theme
 from multicam.camera_config import CameraRegistry
 from multicam.plate_text import normalize_plate
 from multicam.store import HistoryStore, STATE_CONFIRMED, STATE_PROBABLE, STATE_UNRESOLVED
@@ -30,9 +31,9 @@ from multicam.timeutil import format_local, local_to_utc_iso
 logger = logging.getLogger(__name__)
 
 _STATE_STYLE = {
-    STATE_CONFIRMED: ("Confirmed", "#2e7d32"),
-    STATE_PROBABLE: ("Probable", "#ef6c00"),
-    STATE_UNRESOLVED: ("Unresolved", "#757575"),
+    STATE_CONFIRMED: ("Confirmed", theme.SUCCESS),
+    STATE_PROBABLE: ("Probable", theme.WARNING),
+    STATE_UNRESOLVED: ("Unresolved", theme.TEXT_3),
 }
 _VEHICLE_TYPES = ["", "car", "motorcycle", "bus", "truck"]
 _CONFIDENCE_FIELDS = [("Detection", "detection_confidence"), ("Plate OCR", "ocr_confidence"),
@@ -60,6 +61,50 @@ def _percent(value: Any) -> str:
     return f"{value:.0%}" if value > 0 else ""
 
 
+def evidence_pixmap(store: HistoryStore, evidence_id: Optional[str]) -> QPixmap:
+    """The stored evidence snapshot (a null pixmap when there is none or it was removed)."""
+    evidence = None
+    try:
+        evidence = store.get_evidence(evidence_id)
+    except Exception as e:
+        logger.debug(f"Evidence lookup failed: {e}")
+    return QPixmap(evidence["path"]) if evidence and os.path.exists(evidence["path"]) else QPixmap()
+
+
+def missing_evidence_text(entry: Dict[str, Any]) -> str:
+    return ("Snapshot no longer available\n(removed by the retention policy)"
+            if entry.get("evidence_id") else "No snapshot for this entry")
+
+
+def observation_detail_lines(store: HistoryStore, entry: Dict[str, Any]) -> List[str]:
+    """OCR readings, make/model estimate and association evidence for one timeline entry."""
+    lines = []
+    if entry["kind"] == "observation":
+        if entry.get("plate_raw"):
+            lines.append(f"OCR read: '{entry['plate_raw']}' via {entry.get('ocr_engine') or 'OCR'}")
+        try:
+            reads = store.get_plate_reads(entry["observation_id"])
+        except Exception:
+            reads = []
+        if reads:
+            shown = ", ".join(f"{r['text_raw']} ({r['confidence']:.0%})" for r in reads[:6])
+            lines.append(f"{len(reads)} reading(s): {shown}{' ...' if len(reads) > 6 else ''}")
+        make_model = " ".join(x for x in (entry.get("make"), entry.get("model")) if x)
+        if make_model:
+            lines.append(f"Make/model estimate: {make_model}")
+        evidence_info = entry.get("association_evidence")
+        if isinstance(evidence_info, dict) and evidence_info:
+            parts = [f"{k.replace('_', ' ')}: {v}" for k, v in evidence_info.items() if v not in (None, "")]
+            lines.append("Association evidence - " + "; ".join(parts))
+        lines.append(f"Observation {entry['observation_id']}")
+    else:
+        lines.append(entry.get("message") or "")
+        details = entry.get("details")
+        if isinstance(details, dict) and details.get("basis"):
+            lines.append(f"Basis: {details['basis'].replace('_', ' ')}")
+    return [line for line in lines if line]
+
+
 class HistoryPanel(QWidget):
     identities_changed = pyqtSignal()       # a probable match was confirmed or rejected
 
@@ -83,13 +128,12 @@ class HistoryPanel(QWidget):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        title = QLabel("Vehicle History")
-        title.setFont(QFont("Arial", 14, QFont.Weight.Bold))
-        root.addWidget(title)
+        root.setContentsMargins(12, 12, 12, 8)
+        root.setSpacing(8)
 
         filters = QGridLayout()
-        filters.setHorizontalSpacing(6)
-        filters.setVerticalSpacing(4)
+        filters.setHorizontalSpacing(8)
+        filters.setVerticalSpacing(6)
 
         self.plate_edit = QLineEdit()
         self.plate_edit.setPlaceholderText("Number plate, e.g. TS09AB1234 or part of it")
@@ -152,13 +196,11 @@ class HistoryPanel(QWidget):
         self.search_button = QPushButton("Search")
         self.search_button.setDefault(True)
         self.search_button.clicked.connect(self.search)
-        self.search_button.setStyleSheet(
-            "QPushButton { background-color:#2980b9; color:white; border:none; border-radius:4px; "
-            "padding:6px 18px; font-weight:bold; } QPushButton:hover { background-color:#3498db; }")
+        self.search_button.setProperty("variant", "primary")
         reset = QPushButton("Reset")
         reset.clicked.connect(self.reset_filters)
         self.result_label = QLabel("Enter a plate and press Search, or search with no filters for recent vehicles.")
-        self.result_label.setStyleSheet("color: #666666;")
+        self.result_label.setProperty("tone", "muted")
         self.result_label.setWordWrap(True)
         buttons.addWidget(self.search_button)
         buttons.addWidget(reset)
@@ -196,12 +238,11 @@ class HistoryPanel(QWidget):
         self.snapshot_label = QLabel("Select a timeline row\nto see its evidence snapshot")
         self.snapshot_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.snapshot_label.setMinimumSize(220, 150)
-        self.snapshot_label.setStyleSheet(
-            "QLabel { border: 1px solid #cccccc; border-radius: 4px; background-color: #1a1a1a; color: #888888; }")
+        self.snapshot_label.setProperty("role", "snapshot")
         side.addWidget(self.snapshot_label, 1)
         self.detail_label = QLabel("")
         self.detail_label.setWordWrap(True)
-        self.detail_label.setStyleSheet("color: #444444; font-size: 11px;")
+        self.detail_label.setProperty("tone", "muted")
         self.detail_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         side.addWidget(self.detail_label)
         body.addLayout(side, 1)
@@ -246,8 +287,14 @@ class HistoryPanel(QWidget):
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
         table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(28)
         header = table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setHighlightSections(False)
+        theme.style_table(table)
         for col in range(table.columnCount()):
             mode = QHeaderView.ResizeMode.Stretch if col == stretch_col else QHeaderView.ResizeMode.ResizeToContents
             header.setSectionResizeMode(col, mode)
@@ -338,10 +385,10 @@ class HistoryPanel(QWidget):
         select_row = 0 if vehicles else -1
         for row, vehicle in enumerate(vehicles):
             state = vehicle.get("identity_state") or STATE_UNRESOLVED
-            label, colour = _STATE_STYLE.get(state, (state, "#757575"))
+            label, colour = _STATE_STYLE.get(state, (state, theme.TEXT_3))
             plate = vehicle.get("plate_display") or ""
             values = [
-                _item(plate or "No plate", None if plate else "#888888", bold=bool(plate),
+                _item(plate or "No plate", None if plate else theme.TEXT_3, bold=bool(plate),
                       data=vehicle["vehicle_id"]),
                 _item(label, colour, bold=True),
                 _item(vehicle["vehicle_id"]),
@@ -406,7 +453,7 @@ class HistoryPanel(QWidget):
         self.export_button.setEnabled(bool(timeline))
 
         state = vehicle.get("identity_state") or STATE_UNRESOLVED
-        label, colour = _STATE_STYLE.get(state, (state, "#757575"))
+        label, colour = _STATE_STYLE.get(state, (state, theme.TEXT_3))
         plate = vehicle.get("plate_display") or "no readable plate"
         observations = [r for r in timeline if r["kind"] == "observation"]
         cameras = []
@@ -420,7 +467,7 @@ class HistoryPanel(QWidget):
         self.summary_label.setText(
             f"<b style='font-size:13px'>{plate}</b> &nbsp; "
             f"<span style='color:{colour}'><b>{label}</b></span> "
-            f"<span style='color:#666666'>({explanation})</span><br>"
+            f"<span style='color:{theme.TEXT_3}'>({explanation})</span><br>"
             f"Vehicle ID {vehicle['vehicle_id']} &nbsp;|&nbsp; "
             f"{(vehicle.get('vehicle_type') or 'vehicle').capitalize()}"
             f"{', ' + vehicle['color'] if vehicle.get('color') else ''}"
@@ -446,7 +493,7 @@ class HistoryPanel(QWidget):
                 _item(format_local(entry.get("timestamp"), self.tz_name), data=row),
                 _item(entry.get("camera_name") or entry.get("camera_id") or ""),
                 _item(entry["event"] + ("" if is_obs else f"  ({_percent(entry.get('confidence'))})"),
-                      bold=not is_obs, colour=None if is_obs else "#1565c0"),
+                      bold=not is_obs, colour=None if is_obs else theme.ACCENT),
                 _item(plate_text),
                 _item(_percent(entry.get("ocr_confidence")) if is_obs else ""),
                 _item(_percent(entry.get("detection_confidence")) if is_obs else ""),
@@ -467,46 +514,16 @@ class HistoryPanel(QWidget):
         if row < 0 or row >= len(self._timeline):
             return
         entry = self._timeline[row]
-        evidence = None
-        try:
-            evidence = self.store.get_evidence(entry.get("evidence_id"))
-        except Exception as e:
-            logger.debug(f"Evidence lookup failed: {e}")
-        pixmap = QPixmap(evidence["path"]) if evidence and os.path.exists(evidence["path"]) else QPixmap()
+        pixmap = evidence_pixmap(self.store, entry.get("evidence_id"))
         if not pixmap.isNull():
             self.snapshot_label.setPixmap(pixmap.scaled(self.snapshot_label.size(),
                                                         Qt.AspectRatioMode.KeepAspectRatio,
                                                         Qt.TransformationMode.SmoothTransformation))
         else:
             self.snapshot_label.setPixmap(QPixmap())
-            self.snapshot_label.setText("Snapshot no longer available\n(removed by the retention policy)"
-                                        if entry.get("evidence_id") else "No snapshot for this entry")
+            self.snapshot_label.setText(missing_evidence_text(entry))
 
-        lines = []
-        if entry["kind"] == "observation":
-            if entry.get("plate_raw"):
-                lines.append(f"OCR read: '{entry['plate_raw']}' via {entry.get('ocr_engine') or 'OCR'}")
-            try:
-                reads = self.store.get_plate_reads(entry["observation_id"])
-            except Exception:
-                reads = []
-            if reads:
-                shown = ", ".join(f"{r['text_raw']} ({r['confidence']:.0%})" for r in reads[:6])
-                lines.append(f"{len(reads)} reading(s): {shown}{' ...' if len(reads) > 6 else ''}")
-            make_model = " ".join(x for x in (entry.get("make"), entry.get("model")) if x)
-            if make_model:
-                lines.append(f"Make/model estimate: {make_model}")
-            evidence_info = entry.get("association_evidence")
-            if isinstance(evidence_info, dict) and evidence_info:
-                parts = [f"{k.replace('_', ' ')}: {v}" for k, v in evidence_info.items() if v not in (None, "")]
-                lines.append("Association evidence - " + "; ".join(parts))
-            lines.append(f"Observation {entry['observation_id']}")
-        else:
-            lines.append(entry.get("message") or "")
-            details = entry.get("details")
-            if isinstance(details, dict) and details.get("basis"):
-                lines.append(f"Basis: {details['basis'].replace('_', ' ')}")
-        self.detail_label.setText("\n".join(line for line in lines if line))
+        self.detail_label.setText("\n".join(observation_detail_lines(self.store, entry)))
 
     # ------------------------------------------------------------------
     # Probable matches (review)
@@ -534,7 +551,7 @@ class HistoryPanel(QWidget):
             if evidence.get("conflict"):
                 parts.append(f"CONFLICT: {evidence['conflict'].replace('_', ' ')}")
             values = [_item(description, data={"association_id": link["association_id"], "other": other}),
-                      _item(_percent(link.get("confidence")), "#ef6c00", bold=True),
+                      _item(_percent(link.get("confidence")), theme.WARNING, bold=True),
                       _item(", ".join(parts) or "-"),
                       _item(format_local(link.get("created_at"), self.tz_name))]
             for col, item in enumerate(values):

@@ -278,6 +278,111 @@ class LiveGridTests(UITestCase):
         QTest.mouseClick(grid.tiles[0], Qt.MouseButton.LeftButton)
         self.assertIsNone(grid.enlarged_camera)
 
+    def test_header_icons_explain_themselves(self):
+        cam = self.ws.add_camera("Gate 1", "100")
+        grid = self.track(CameraGridWidget(self.ws.registry, {}))
+        grid.resize(900, 600)
+        grid.show()
+        pump()
+        assigned = next(t for t in grid.tiles if t.camera_id == cam.camera_id)
+        empty = next(t for t in grid.tiles if t.camera_id is None)
+        for tile in (assigned, empty):                                      # every tile has all three
+            self.assertEqual(list(tile._control_rects()), ["fullscreen", "enlarge", "settings"])
+            self.assertEqual(tile._control_tip("enlarge"), "Enlarge in the camera area")
+            self.assertEqual(tile._control_tip("fullscreen"), "Full screen")
+        self.assertEqual(assigned._control_tip("settings"), "Camera settings")
+        self.assertIn("Assign a camera", empty._control_tip("settings"))
+        self.assertIn("Esc", grid.single_tile._control_tip("enlarge"))
+
+    def click_icon(self, tile, control):
+        QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=tile._control_rects()[control].center())
+        pump(0.05)
+
+    def test_each_tile_enlarges_in_the_camera_area_from_its_icon(self):
+        cam = self.ws.add_camera("Gate 1", "100")
+        grid = self.track(CameraGridWidget(self.ws.registry, {}))
+        grid.resize(900, 600)
+        grid.show()
+        pump(0.1)
+        empty = grid.tiles[2]
+        self.click_icon(empty, "enlarge")                                   # works on an empty tile too
+        self.assertTrue(grid.is_enlarged)
+        self.assertIsNone(grid.enlarged_camera)
+        self.assertIs(grid.stack.currentWidget(), grid.single_tile)
+        self.assertEqual(grid.single_tile.slot, empty.slot)                 # "Camera 3 | Unassigned"
+        self.assertFalse(grid.camera_fullscreen)                            # only the camera area
+        self.click_icon(grid.single_tile, "enlarge")                        # same icon returns
+        self.assertFalse(grid.is_enlarged)
+        self.assertEqual(grid.selected_slot, empty.slot)
+
+        self.click_icon(grid.tiles[0], "enlarge")
+        self.assertEqual(grid.enlarged_camera, cam.camera_id)
+        grid._assign(cam.camera_id, 0)                                      # still fine after a refresh
+        self.assertEqual(grid.enlarged_camera, cam.camera_id)
+
+    def test_each_tile_goes_full_screen_from_its_icon(self):
+        cams = [self.ws.add_camera(f"Gate {i}", str(100 + i)) for i in (1, 2)]
+        grid = self.track(CameraGridWidget(self.ws.registry, {}))
+        grid.resize(900, 600)
+        grid.show()
+        pump(0.1)
+        requests = []
+        grid.camera_fullscreen_toggled.connect(requests.append)
+
+        self.click_icon(grid.tiles[1], "fullscreen")                        # camera 2 alone, full screen
+        self.assertEqual(requests, [True])
+        self.assertTrue(grid.camera_fullscreen and grid.single_tile.fullscreen_view)
+        self.assertEqual(grid.enlarged_camera, cams[1].camera_id)
+        self.assertEqual(list(grid.single_tile._control_rects()), ["fullscreen", "settings"])
+        self.assertEqual(grid.single_tile._control_tip("fullscreen"), "Exit full screen (Esc)")
+        QTest.keyClick(grid, Qt.Key.Key_Escape)                             # Esc: straight back to the grid
+        pump(0.05)
+        self.assertEqual(requests, [True, False])
+        self.assertFalse(grid.is_enlarged or grid.camera_fullscreen)
+
+        self.click_icon(grid.tiles[3], "fullscreen")                        # an empty tile goes full screen
+        self.assertTrue(grid.camera_fullscreen)
+        self.assertIsNone(grid.enlarged_camera)
+        grid._assign(cams[0].camera_id, grid.tiles[3].slot)                 # assigned while full screen
+        self.assertEqual(grid.enlarged_camera, cams[0].camera_id)           # ...shows it live, still full
+        self.assertTrue(grid.camera_fullscreen)
+        self.click_icon(grid.single_tile, "fullscreen")                     # exit icon
+        self.assertFalse(grid.is_enlarged or grid.camera_fullscreen)
+
+        grid.show_camera(cams[1].camera_id)                                 # from the enlarged view...
+        self.click_icon(grid.single_tile, "fullscreen")
+        self.assertTrue(grid.camera_fullscreen)
+        QTest.keyClick(grid, Qt.Key.Key_Escape)                             # ...Esc goes back to it
+        pump(0.05)
+        self.assertFalse(grid.camera_fullscreen)
+        self.assertEqual(grid.enlarged_camera, cams[1].camera_id)
+        self.assertEqual(requests, [True, False, True, False, True, False])
+
+    def test_fullscreen_button_and_layered_escape(self):
+        engine, cams = self.live_engine(2)
+        grid = self.track(CameraGridWidget(self.ws.registry, {}))
+        grid.resize(900, 600)
+        grid.show()
+        grid.bind_engine(engine)
+        pump(0.1)                                                      # window activation (shortcuts)
+        requests = []
+        grid.fullscreen_toggled.connect(requests.append)
+        QTest.mouseClick(grid.fullscreen_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(requests, [True])                             # the host window applies it
+        grid.set_fullscreen(True)
+        self.assertEqual(grid.fullscreen_button.text(), "Exit full screen")
+        grid.show_camera(cams[0].camera_id)
+        QTest.keyClick(grid, Qt.Key.Key_Escape)                        # first Esc: enlarged -> grid
+        pump(0.05)
+        self.assertIsNone(grid.enlarged_camera)
+        self.assertEqual(requests, [True])
+        QTest.keyClick(grid, Qt.Key.Key_Escape)                        # second Esc: leave full screen
+        self.assertEqual(requests, [True, False])
+        grid.set_fullscreen(False)
+        self.assertEqual(grid.fullscreen_button.text(), "Full screen")
+        QTest.keyClick(grid, Qt.Key.Key_Escape)                        # nothing left to leave
+        self.assertEqual(requests, [True, False])
+
     def test_camera_error_is_shown_on_its_tile_only(self):
         good = self.ws.add_camera("Gate 1", "100", inference_interval_ms=100)
         bad = self.ws.add_camera("Exit Gate", "rtsp://admin:pw@10.0.0.9/live", inference_interval_ms=100)
@@ -672,14 +777,27 @@ class MainWindowTests(UITestCase):
         self.assertIsInstance(window.data_pane, DataPane)                  # existing table kept
         self.assertIsInstance(window.performance_pane, PerformanceWidget)  # existing monitor kept
         self.assertEqual([window.right_tabs.tabText(i) for i in range(3)], ["Detections", "Events", "History"])
-        menus = [a.text() for a in window.menuBar().actions()]
-        self.assertEqual(menus, ["File", "Cameras", "Tools", "Help"])
+        self.assertEqual(list(window.nav_menus), ["Cameras", "Tools", "Help"])
+        for key, menu in window.nav_menus.items():
+            self.assertIs(window.nav_menu_buttons[key].menu(), menu)        # opened from the header
+        def texts(menu):
+            out = []
+            for action in menu.actions():
+                out.append(action.text())
+                if action.menu() is not None:
+                    out.extend(texts(action.menu()))
+            return out
+        commands = [t for m in window.nav_menus.values() for t in texts(m)]
+        for command in ("Webcam...", "RTSP Stream...", "Video File...", "Stop All Feeds", "Start All Feeds",
+                        "Exit", "Manage Cameras...", "Add Camera...", "Back to Grid", "Vehicle History...",
+                        "Watchlist...", "Settings...", "About"):
+            self.assertIn(command, commands)                               # nothing from the old menu bar lost
         self.assertIsNotNone(window.engine)
         self.assertTrue(window.engine._is_running)
         self.assertIn("No cameras configured", window.status_bar.currentMessage())
         self.assertTrue((self.home / "sentrix_history.db").exists())       # storage went to the temp home
         window.performance_pane.update_metrics()                           # works against the engine
-        self.assertIn("Processing", window.performance_pane.processing_label.text())
+        self.assertIn("ms", window.performance_pane.processing_label.text())   # a measured time, not a placeholder
 
     def test_end_to_end_camera_to_history(self):
         window = self.window()
@@ -723,6 +841,88 @@ class MainWindowTests(UITestCase):
         window._layout_actions[4].trigger()                                # via the Cameras menu
         pump()
         self.assertEqual(window.video_pane.grid_layout, 4)
+
+    def test_full_screen_camera_wall(self):
+        window = self.window()
+        window._start_multicam()
+        window.resize(1500, 900)
+        window.show()
+        window.activateWindow()
+        pump(0.2)
+        side_width = window.main_splitter.sizes()[1]
+
+        QTest.keyClick(window, Qt.Key.Key_F11)                             # Cameras > Full Screen (F11)
+        pump(0.1)
+        self.assertTrue(window.is_fullscreen and window.isFullScreen())
+        self.assertTrue(window.fullscreen_action.isChecked())
+        for part in (window.header_bar, window.side_splitter, window.footer_bar):
+            self.assertFalse(part.isVisible())                             # only the cameras remain
+        self.assertTrue(window.video_pane.isVisible() and window.toolbar_bar.isVisible())
+        self.assertEqual(window.video_pane.fullscreen_button.text(), "Exit full screen")
+
+        window.start_feed("0")                                             # enlarges the new camera
+        self.assertIsNotNone(window.video_pane.enlarged_camera)
+        QTest.keyClick(window, Qt.Key.Key_Escape)                          # first Esc: back to the grid
+        pump(0.05)
+        self.assertIsNone(window.video_pane.enlarged_camera)
+        self.assertTrue(window.isFullScreen())
+        QTest.keyClick(window, Qt.Key.Key_Escape)                          # second Esc: out of full screen
+        pump(0.3)
+        self.assertFalse(window.is_fullscreen or window.isFullScreen())
+        self.assertFalse(window.fullscreen_action.isChecked())
+        for part in (window.header_bar, window.side_splitter, window.footer_bar):
+            self.assertTrue(part.isVisible())
+        self.assertLessEqual(abs(window.main_splitter.sizes()[1] - side_width), 10)   # column width kept
+
+        window.video_pane.fullscreen_button.click()                        # the toolbar button
+        self.assertTrue(window.is_fullscreen)
+        window.fullscreen_action.trigger()                                 # and the menu entry
+        self.assertFalse(window.is_fullscreen)
+
+    def test_one_camera_full_screen_from_its_tile(self):
+        window = self.window()
+        window._start_multicam()
+        window.resize(1500, 900)
+        window.show()
+        window.activateWindow()
+        window.start_feed("0")
+        window.video_pane.show_grid()
+        pump(0.2)
+        grid, tile = window.video_pane, window.video_pane.tiles[0]
+        chrome = (window.header_bar, window.toolbar_bar, window.side_splitter, window.footer_bar)
+
+        def click_fullscreen_icon(target):
+            QTest.mouseClick(target, Qt.MouseButton.LeftButton,
+                             pos=target._control_rects()["fullscreen"].center())
+            pump(0.1)
+
+        click_fullscreen_icon(tile)                                        # only this camera, whole screen
+        self.assertTrue(window.isFullScreen() and window.is_camera_fullscreen)
+        self.assertEqual(grid.enlarged_camera, tile.camera_id)
+        self.assertTrue(grid.single_tile.isVisible())
+        for part in chrome:
+            self.assertFalse(part.isVisible())                             # not even the toolbar
+        QTest.keyClick(window, Qt.Key.Key_Escape)                          # Esc: back to the normal window
+        pump(0.2)
+        self.assertFalse(window.isFullScreen() or window.is_fullscreen)
+        self.assertFalse(grid.is_enlarged)
+        for part in chrome:
+            self.assertTrue(part.isVisible())
+
+        QTest.keyClick(window, Qt.Key.Key_F11)                             # camera wall full screen...
+        pump(0.1)
+        click_fullscreen_icon(grid.tiles[0])                               # ...then one camera from it
+        self.assertTrue(window.is_camera_fullscreen)
+        self.assertFalse(window.toolbar_bar.isVisible())
+        QTest.keyClick(window, Qt.Key.Key_Escape)                          # back to the full-screen wall
+        pump(0.1)
+        self.assertTrue(window.isFullScreen() and not window.is_camera_fullscreen)
+        self.assertTrue(window.toolbar_bar.isVisible() and not grid.is_enlarged)
+        click_fullscreen_icon(grid.tiles[0])
+        QTest.keyClick(window, Qt.Key.Key_F11)                             # F11 leaves full screen altogether
+        pump(0.2)
+        self.assertFalse(window.isFullScreen() or window.is_fullscreen or grid.camera_fullscreen)
+        self.assertTrue(all(part.isVisible() for part in chrome))
 
     def test_stop_and_resume_and_clean_close(self):
         import threading

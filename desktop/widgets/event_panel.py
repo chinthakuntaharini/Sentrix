@@ -16,6 +16,7 @@ from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel,
                              QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from desktop import theme
 from multicam.timeutil import format_local
 
 logger = logging.getLogger(__name__)
@@ -41,14 +42,15 @@ EVENT_LABELS = {
 _FILTERS = [("All events", None), ("Vehicles", "observation"), ("Plates", "plate"),
             ("Entry / exit", "movement"), ("Cross-camera", "association"), ("Alerts", "alert"),
             ("Cameras", "camera"), ("Errors", "system")]
+# Tints by meaning: alert/error, needs attention, movement, recovery.
 _ROW_COLOURS = {
-    "watchlist_hit": QColor(255, 200, 200),
-    "entry": QColor(210, 235, 255), "exit": QColor(210, 235, 255), "zone_crossing": QColor(225, 240, 255),
-    "possible_match": QColor(255, 248, 200), "low_confidence_plate": QColor(255, 255, 200),
-    "plate_revised": QColor(255, 248, 200),
-    "camera_offline": QColor(255, 224, 190), "camera_disconnected": QColor(255, 236, 205),
-    "camera_online": QColor(220, 245, 220),
-    "processing_error": QColor(255, 210, 210), "storage_error": QColor(255, 210, 210),
+    "watchlist_hit": QColor(theme.ROW_DANGER),
+    "entry": QColor(theme.ROW_INFO), "exit": QColor(theme.ROW_INFO), "zone_crossing": QColor(theme.ROW_INFO),
+    "possible_match": QColor(theme.ROW_WARNING), "low_confidence_plate": QColor(theme.ROW_WARNING),
+    "plate_revised": QColor(theme.ROW_WARNING),
+    "camera_offline": QColor(theme.ROW_WARNING), "camera_disconnected": QColor(theme.ROW_WARNING),
+    "camera_online": QColor(theme.ROW_SUCCESS),
+    "processing_error": QColor(theme.ROW_DANGER), "storage_error": QColor(theme.ROW_DANGER),
 }
 
 
@@ -65,17 +67,19 @@ class EventPanel(QWidget):
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 8)
+        layout.setSpacing(10)
         header = QHBoxLayout()
-        title = QLabel("Events")
-        title.setFont(QFont("Arial", 14, QFont.Weight.Bold))
-        header.addWidget(title)
-        header.addStretch()
+        header.setSpacing(10)
         self.filter_combo = QComboBox()
+        self.filter_combo.setMinimumHeight(36)
+        self.filter_combo.setToolTip("Show one kind of event")
         for label, category in _FILTERS:
             self.filter_combo.addItem(label, category)
         self.filter_combo.currentIndexChanged.connect(self._on_filter_changed)
-        header.addWidget(self.filter_combo)
+        header.addWidget(self.filter_combo, 1)
         clear = QPushButton("Clear view")
+        clear.setFixedHeight(36)
         clear.setToolTip("Empty this list. Stored events are kept and remain searchable in History.")
         clear.clicked.connect(self.clear)
         header.addWidget(clear)
@@ -87,16 +91,24 @@ class EventPanel(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(28)
         header_view = self.table.horizontalHeader()
+        header_view.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header_view.setHighlightSections(False)
+        header_view.setMinimumSectionSize(64)
         for col in range(4):
             header_view.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         header_view.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.table.doubleClicked.connect(self._on_double_click)
+        theme.style_table(self.table)
         layout.addWidget(self.table)
 
         self.status_label = QLabel("No events yet")
-        self.status_label.setStyleSheet("color: #666666; padding: 4px;")
+        self.status_label.setProperty("tone", "muted")
         layout.addWidget(self.status_label)
 
     # ------------------------------------------------------------------
@@ -173,7 +185,6 @@ class EventPanel(QWidget):
                 item.setFont(font)
             if colour is not None:
                 item.setBackground(colour)
-                item.setForeground(QColor("#202020"))
             item.setToolTip(details + ("\nDouble-click to open this vehicle's history" if vehicle_id else ""))
             self.table.setItem(row, col, item)
 

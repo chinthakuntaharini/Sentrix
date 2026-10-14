@@ -98,6 +98,8 @@ def main():
 
     try:
         app = QApplication(sys.argv)
+        from desktop.theme import apply_theme
+        apply_theme(app)
         app.setApplicationName("Sentrix")
         app.setApplicationDisplayName("Sentrix Vehicle Surveillance")
         app.setApplicationVersion("2.0.0")

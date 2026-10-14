@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QScrollArea
 )
 from PyQt6.QtCore import Qt
+from desktop import theme
 from desktop.settings import AppSettings, save_settings
 from desktop.auth.cognito_manager import CognitoAuthManager
 
@@ -60,11 +61,7 @@ class SettingsDialog(QDialog):
         save_btn = QPushButton("Save Settings")
         save_btn.setDefault(True)
         save_btn.clicked.connect(self._on_save)
-        save_btn.setStyleSheet(
-            "QPushButton { background-color:#2980b9; color:white; border:none; "
-            "border-radius:4px; padding:7px 20px; font-weight:bold; } "
-            "QPushButton:hover { background-color:#3498db; }"
-        )
+        theme.set_variant(save_btn, "primary")
 
         btn_row.addWidget(self.sync_btn)
         btn_row.addStretch()
@@ -145,11 +142,11 @@ class SettingsDialog(QDialog):
         test_row = QHBoxLayout()
         self.test_db_btn = QPushButton("Test AWS Cloud DB Connection")
         self.test_db_btn.clicked.connect(self._test_cloud_db)
-        self.test_db_btn.setStyleSheet("background-color: #27ae60; color: white; font-weight: bold; padding: 5px;")
+        theme.set_variant(self.test_db_btn, "primary")
 
         self.provision_db_btn = QPushButton("Provision Tables in AWS Cloud")
         self.provision_db_btn.clicked.connect(self._provision_cloud_tables)
-        self.provision_db_btn.setStyleSheet("background-color: #f39c12; color: white; font-weight: bold; padding: 5px;")
+        theme.set_variant(self.provision_db_btn, "primary")
 
         test_row.addWidget(self.test_db_btn)
         test_row.addWidget(self.provision_db_btn)
@@ -174,7 +171,7 @@ class SettingsDialog(QDialog):
             "Configure AWS Cognito User Pool for email-based user registration,\n"
             "verification code OTPs, and authentication."
         )
-        info.setStyleSheet("color: #7f8c8d; margin-bottom: 8px;")
+        theme.set_tone(info, "muted")
         f.addRow(info)
 
         self.pool_id_edit = QLineEdit()
@@ -192,7 +189,7 @@ class SettingsDialog(QDialog):
 
         self.test_cognito_btn = QPushButton("Test Cognito Auth Connection")
         self.test_cognito_btn.clicked.connect(self._test_cognito)
-        self.test_cognito_btn.setStyleSheet("background-color: #3498db; color: white; font-weight: bold; padding: 5px;")
+        theme.set_variant(self.test_cognito_btn, "primary")
         f.addRow(self.test_cognito_btn)
 
         self.cognito_status_lbl = QLabel("")
@@ -242,7 +239,7 @@ class SettingsDialog(QDialog):
         note = QLabel("Cameras themselves are added under Cameras > Manage Cameras. "
                       "These settings apply to all cameras.")
         note.setWordWrap(True)
-        note.setStyleSheet("color: #666666;")
+        theme.set_tone(note, "muted")
         f.addRow(note)
 
         self.grid_layout_combo = QComboBox()
@@ -602,11 +599,11 @@ class SettingsDialog(QDialog):
         ok, msg, details = temp_mgr.test_cloud_connection()
         if ok:
             self.db_status_lbl.setText(f"[OK] {msg}")
-            self.db_status_lbl.setStyleSheet("color: #27ae60; font-weight: bold;")
+            theme.set_tone(self.db_status_lbl, "success")
             QMessageBox.information(self, "AWS DynamoDB Connection", msg)
         else:
             self.db_status_lbl.setText(f"[ERR] {msg}")
-            self.db_status_lbl.setStyleSheet("color: #e74c3c; font-weight: bold;")
+            theme.set_tone(self.db_status_lbl, "danger")
             QMessageBox.warning(self, "AWS DynamoDB Test Failed", msg)
 
     def _provision_cloud_tables(self):
@@ -634,7 +631,7 @@ class SettingsDialog(QDialog):
             temp_mgr.ensure_tables_exist()
             QMessageBox.information(self, "Provisioning Complete", "All DynamoDB tables verified/created in AWS Cloud!")
             self.db_status_lbl.setText("[OK] Tables created/verified in AWS Cloud DynamoDB")
-            self.db_status_lbl.setStyleSheet("color: #27ae60; font-weight: bold;")
+            theme.set_tone(self.db_status_lbl, "success")
         except Exception as e:
             QMessageBox.critical(self, "Provisioning Error", f"Failed to provision tables:\n{str(e)}")
 
@@ -651,11 +648,11 @@ class SettingsDialog(QDialog):
         ok, msg, details = mgr.test_connection()
         if ok:
             self.cognito_status_lbl.setText(f"[OK] {msg}")
-            self.cognito_status_lbl.setStyleSheet("color: #27ae60; font-weight: bold;")
+            theme.set_tone(self.cognito_status_lbl, "success")
             QMessageBox.information(self, "Cognito Test", f"{msg}\nClient: {details.get('client_id')}")
         else:
             self.cognito_status_lbl.setText(f"[ERR] {msg}")
-            self.cognito_status_lbl.setStyleSheet("color: #e74c3c; font-weight: bold;")
+            theme.set_tone(self.cognito_status_lbl, "danger")
             QMessageBox.warning(self, "Cognito Test Failed", msg)
 
     def _on_sync_now(self):

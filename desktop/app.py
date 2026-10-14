@@ -240,17 +240,17 @@ class SentrixApp(QObject):
         from PyQt6.QtCore import Qt, QTimer
 
         steps = [
-            (" Loading AI engine...", self._try_import_torch),
-            (" Loading vehicle detector...", self._try_import_yolo),
-            (" Loading OCR engines...", self._try_import_easyocr),
-            (" Loading classifiers...", self._try_import_classifiers),
-            ("[WARN]  Loading alert system...", self._try_import_alerts),
-            ("[OK] Finalizing initialization...", self._finalize_init),
+            ("Loading AI engine...", self._try_import_torch),
+            ("Loading vehicle detector...", self._try_import_yolo),
+            ("Loading OCR engines...", self._try_import_easyocr),
+            ("Loading classifiers...", self._try_import_classifiers),
+            ("Loading alert system...", self._try_import_alerts),
+            ("Finalizing initialization...", self._finalize_init),
         ]
 
         # Enhanced progress dialog with better styling
         progress = QProgressDialog()
-        progress.setWindowTitle("[API] Sentrix - Starting Up")
+        progress.setWindowTitle("Sentrix - Starting up")
         progress.setWindowModality(Qt.WindowModality.ApplicationModal)
         progress.setMinimumDuration(0)
         progress.setMinimumWidth(450)
@@ -259,31 +259,6 @@ class SentrixApp(QObject):
         progress.setRange(0, len(steps))
         progress.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
         
-        # Style the progress dialog
-        progress.setStyleSheet("""
-            QProgressDialog {
-                font-size: 12px;
-                background-color: #f0f0f0;
-                border: 2px solid #4CAF50;
-                border-radius: 10px;
-            }
-            QProgressBar {
-                border: 2px solid #ddd;
-                border-radius: 5px;
-                background-color: #fff;
-                text-align: center;
-                font-weight: bold;
-            }
-            QProgressBar::chunk {
-                background-color: #4CAF50;
-                border-radius: 3px;
-            }
-            QLabel {
-                font-size: 11px;
-                color: #333;
-                padding: 5px;
-            }
-        """)
         
         progress.show()
         

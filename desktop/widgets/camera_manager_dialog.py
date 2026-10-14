@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 from PyQt6.QtCore import QPointF, Qt, QTimer, pyqtSignal
+from desktop import theme
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                              QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
@@ -29,10 +30,10 @@ from multicam.camera_config import (ROLE_LABELS, ROLES, CameraConfig, CameraRegi
 logger = logging.getLogger(__name__)
 
 _STATUS_STYLE = {
-    "online": ("Online", "#2e7d32"), "connecting": ("Connecting", "#f9a825"),
-    "reconnecting": ("Reconnecting", "#f57c00"), "offline": ("Offline", "#d32f2f"),
-    "disabled": ("Disabled", "#757575"), "stopped": ("Stopped", "#757575"),
-    "unassigned": ("-", "#757575"),
+    "online": ("Online", theme.SUCCESS), "connecting": ("Connecting", theme.WARNING),
+    "reconnecting": ("Reconnecting", theme.WARNING), "offline": ("Offline", theme.DANGER),
+    "disabled": ("Disabled", theme.TEXT_3), "stopped": ("Stopped", theme.TEXT_3),
+    "unassigned": ("-", theme.TEXT_3),
 }
 _DIRECTIONS = [("any", "Either direction"),
                ("forward", "Forward: from the left of A\u2192B to its right"),
@@ -225,7 +226,7 @@ class CameraEditDialog(QDialog):
         self.enabled_check = QCheckBox("Camera enabled")
         form.addRow("", self.enabled_check)
         self.id_label = QLabel("")
-        self.id_label.setStyleSheet("color: #888888;")
+        theme.set_tone(self.id_label, "muted")
         self.id_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         form.addRow("Camera ID:", self.id_label)
         root.addWidget(general)
@@ -254,7 +255,7 @@ class CameraEditDialog(QDialog):
         zform.addRow("Direction:", self.direction_combo)
         self.zone_hint = QLabel("")
         self.zone_hint.setWordWrap(True)
-        self.zone_hint.setStyleSheet("color: #666666; font-size: 11px;")
+        theme.set_tone(self.zone_hint, "muted")
         zform.addRow("", self.zone_hint)
         root.addWidget(zone)
 
@@ -455,6 +456,7 @@ class CameraManagerDialog(QDialog):
         root = QVBoxLayout(self)
         self.table = QTableWidget()
         self.table.setColumnCount(7)
+        theme.style_table(self.table)
         self.table.setHorizontalHeaderLabels(["Name", "Role", "Source", "Location", "Status",
                                               "AI interval", "Zone"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -474,9 +476,7 @@ class CameraManagerDialog(QDialog):
         row = QHBoxLayout()
         self.add_button = QPushButton("Add Camera...")
         self.add_button.clicked.connect(lambda: self.add_camera())
-        self.add_button.setStyleSheet(
-            "QPushButton { background-color:#2980b9; color:white; border:none; border-radius:4px; "
-            "padding:7px 16px; font-weight:bold; } QPushButton:hover { background-color:#3498db; }")
+        theme.set_variant(self.add_button, "primary")
         self.edit_button = QPushButton("Edit...")
         self.edit_button.clicked.connect(self.edit_selected)
         self.toggle_button = QPushButton("Disable")
@@ -493,7 +493,7 @@ class CameraManagerDialog(QDialog):
 
         self.hint_label = QLabel("")
         self.hint_label.setWordWrap(True)
-        self.hint_label.setStyleSheet("color: #666666; font-size: 11px;")
+        theme.set_tone(self.hint_label, "muted")
         root.addWidget(self.hint_label)
 
     # -- data -----------------------------------------------------------
@@ -523,7 +523,7 @@ class CameraManagerDialog(QDialog):
                     item.setData(Qt.ItemDataRole.UserRole, cam.camera_id)
                     item.setToolTip(f"Camera ID: {cam.camera_id}")
                 if not cam.enabled:
-                    item.setForeground(QColor("#999999"))
+                    item.setForeground(QColor(theme.TEXT_3))
                 self.table.setItem(row, col, item)
             if selected and cam.camera_id == selected.camera_id:
                 self.table.selectRow(row)
@@ -546,7 +546,7 @@ class CameraManagerDialog(QDialog):
                 info = self.engine.camera_status(cam.camera_id)
             else:
                 info = {"status": "stopped" if cam.enabled else "disabled", "message": ""}
-            label, colour = _STATUS_STYLE.get(info["status"], (info["status"], "#757575"))
+            label, colour = _STATUS_STYLE.get(info["status"], (info["status"], theme.TEXT_3))
             if info["status"] == "online" and info.get("fps"):
                 label += f"  {info['fps']:.0f} fps"
             status_item.setText(label)
