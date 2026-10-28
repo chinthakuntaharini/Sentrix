@@ -539,6 +539,7 @@ class MainWindow(QMainWindow):
             grid.camera_settings_requested.connect(self._open_camera_settings)
             grid.add_camera_requested.connect(self._add_camera)
             grid.manage_cameras_requested.connect(self._open_camera_manager)
+            grid.detect_cameras_requested.connect(self._open_camera_auto_detect)
             grid.cameras_changed.connect(self._on_cameras_changed)
             return grid
         except ImportError:
@@ -1421,6 +1422,13 @@ class MainWindow(QMainWindow):
         from desktop.widgets.camera_manager_dialog import CameraManagerDialog
         dialog = CameraManagerDialog(self.registry, self.engine, self.settings, self)
         dialog.cameras_changed.connect(self._on_cameras_changed)
+        dialog.exec()
+
+    def _open_camera_auto_detect(self):
+        """Open auto-detect dialog to find connected cameras (Iriun, USB webcams) and assign to screens."""
+        from desktop.widgets.camera_detect_dialog import CameraDetectDialog
+        dialog = CameraDetectDialog(self.registry, self.engine, self.settings, self)
+        dialog.cameras_changed.connect(self._apply_camera_changes)
         dialog.exec()
 
     def _open_camera_settings(self, camera_id: str):

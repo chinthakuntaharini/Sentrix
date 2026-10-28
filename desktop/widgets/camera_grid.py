@@ -494,6 +494,7 @@ class CameraGridWidget(QWidget):
     camera_settings_requested = pyqtSignal(str)      # camera_id
     add_camera_requested = pyqtSignal(int)           # tile slot
     manage_cameras_requested = pyqtSignal()
+    detect_cameras_requested = pyqtSignal()
     cameras_changed = pyqtSignal()                   # assignment / enable state changed from the grid
     fullscreen_toggled = pyqtSignal(bool)            # camera wall full screen on/off (the host window applies it)
     camera_fullscreen_toggled = pyqtSignal(bool)     # one camera alone on the whole screen on/off
@@ -593,6 +594,14 @@ class CameraGridWidget(QWidget):
         divider.setFixedHeight(30)
         bar.addWidget(divider)
         bar.addSpacing(14)
+        self.detect_button = QPushButton("Auto-Detect")
+        self.detect_button.setIcon(icons.icon("search", theme.ACCENT, None))
+        self.detect_button.setIconSize(QSize(18, 18))
+        self.detect_button.setFixedHeight(34)
+        self.detect_button.setToolTip("Auto-detect connected cameras (Iriun Webcam, USB webcams) & assign to screens")
+        self.detect_button.clicked.connect(self.detect_cameras_requested.emit)
+        bar.addWidget(self.detect_button)
+        bar.addSpacing(8)
         self.manage_button = QPushButton("Manage Cameras")
         self.manage_button.setIcon(icons.icon("camera", theme.TEXT, None))
         self.manage_button.setIconSize(QSize(18, 18))
@@ -1017,6 +1026,7 @@ class CameraGridWidget(QWidget):
                 action.triggered.connect(lambda _checked, cid=other.camera_id, slot=tile.slot:
                                          self._assign(cid, slot))
                 assign.addAction(action)
+            menu.addAction("Auto-detect & assign to screens...", self.detect_cameras_requested.emit)
             menu.addAction("Add camera...", lambda: self.add_camera_requested.emit(tile.slot))
         menu.addAction("Manage cameras...", self.manage_cameras_requested.emit)
         menu.exec(global_pos)

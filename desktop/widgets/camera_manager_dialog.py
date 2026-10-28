@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 from PyQt6.QtCore import QPointF, Qt, QTimer, pyqtSignal
-from desktop import theme
+from desktop import icons, theme
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                              QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
@@ -474,6 +474,10 @@ class CameraManagerDialog(QDialog):
         root.addWidget(self.table)
 
         row = QHBoxLayout()
+        self.detect_button = QPushButton("Auto-Detect...")
+        self.detect_button.setIcon(icons.icon("search", theme.ACCENT, None))
+        self.detect_button.setToolTip("Auto-detect connected cameras (Iriun Webcam, USB webcams) & assign to screens")
+        self.detect_button.clicked.connect(self.open_auto_detect)
         self.add_button = QPushButton("Add Camera...")
         self.add_button.clicked.connect(lambda: self.add_camera())
         theme.set_variant(self.add_button, "primary")
@@ -485,7 +489,7 @@ class CameraManagerDialog(QDialog):
         self.remove_button.clicked.connect(self.remove_selected)
         close = QPushButton("Close")
         close.clicked.connect(self.accept)
-        for button in (self.add_button, self.edit_button, self.toggle_button, self.remove_button):
+        for button in (self.detect_button, self.add_button, self.edit_button, self.toggle_button, self.remove_button):
             row.addWidget(button)
         row.addStretch()
         row.addWidget(close)
@@ -588,6 +592,13 @@ class CameraManagerDialog(QDialog):
         self.cameras_changed.emit()
 
     # -- actions --------------------------------------------------------
+
+    def open_auto_detect(self):
+        """Open auto-detect dialog to scan connected cameras and assign to screens."""
+        from desktop.widgets.camera_detect_dialog import CameraDetectDialog
+        dialog = CameraDetectDialog(self.registry, self.engine, self.settings, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._apply()
 
     def add_camera(self, default_tile: Optional[int] = None) -> Optional[CameraConfig]:
         dialog = CameraEditDialog(self.registry, None, self.engine,

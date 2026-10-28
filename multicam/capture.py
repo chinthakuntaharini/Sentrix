@@ -74,10 +74,11 @@ def probe_network_source(source: Any, timeout: float = 3.0) -> Optional[str]:
 def default_capture_factory(source: Union[int, str]):
     """Open an OpenCV capture the same way the single-camera CaptureThread does."""
     import cv2
-    if isinstance(source, int):
+    src = int(source) if (isinstance(source, int) or (isinstance(source, str) and str(source).strip().isdigit())) else source
+    if isinstance(src, int):
         # DirectShow avoids MSMF failures with virtual cameras (Iriun, OBS, ...)
-        cap = cv2.VideoCapture(source, cv2.CAP_DSHOW) if sys.platform == "win32" else cv2.VideoCapture(source)
-    elif "://" in str(source):
+        cap = cv2.VideoCapture(src, cv2.CAP_DSHOW) if sys.platform == "win32" else cv2.VideoCapture(src)
+    elif "://" in str(src):
         # Bound how long a stalled network stream may block connect and read.
         params = []
         for prop, value in (("CAP_PROP_OPEN_TIMEOUT_MSEC", NETWORK_OPEN_TIMEOUT_MS),

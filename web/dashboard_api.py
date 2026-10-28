@@ -801,6 +801,17 @@ def register(app, ctx) -> None:
             return jsonify({"status": "error", "code": "camera_error",
                             "message": "The camera configuration could not be saved."}), 500
 
+    @bp.route("/api/cameras/detect")
+    @policy.require(SCOPE_CAMERAS)
+    def cameras_detect():
+        try:
+            from multicam.camera_discovery import detect_connected_cameras
+            devices = detect_connected_cameras(max_probe=6)
+            return jsonify({"status": "success", "devices": devices})
+        except Exception as e:
+            ctx.logger.error(f"Camera detection failed: {ctx.short_error(e)}")
+            return jsonify({"status": "error", "message": str(e), "devices": []}), 500
+
     @bp.route("/api/cameras/live")
     @policy.require(SCOPE_CAMERAS)
     def cameras_live():
