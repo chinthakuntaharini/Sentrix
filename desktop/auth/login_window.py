@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QThread, pyqtSlot
 from PyQt6.QtGui import QFont, QIcon
 
+from desktop import branding, theme
 from desktop.settings import AppSettings, save_settings
 from desktop.auth.cognito_manager import CognitoAuthManager, UserNotConfirmedError
 
@@ -179,7 +180,7 @@ class CognitoConfigDialog(QDialog):
         info = QLabel("Configure your AWS Cognito User Pool for email authentication.\n"
                       "Ensure your User Pool allows EMAIL sign-in and public app client.")
         info.setWordWrap(True)
-        info.setStyleSheet("color: #7f8c8d; margin-bottom: 10px;")
+        theme.set_tone(info, "muted")
         layout.addWidget(info)
 
         form = QFormLayout()
@@ -216,7 +217,7 @@ class CognitoConfigDialog(QDialog):
 
         save_btn = QPushButton("Save & Apply")
         save_btn.setDefault(True)
-        save_btn.setStyleSheet("background-color: #3498db; color: white; font-weight: bold;")
+        theme.set_variant(save_btn, "primary")
         save_btn.clicked.connect(self._save)
 
         btn_row.addWidget(test_btn)
@@ -238,10 +239,10 @@ class CognitoConfigDialog(QDialog):
         ok, msg, details = mgr.test_connection()
         if ok:
             self.status_label.setText(f" [OK] {msg}")
-            self.status_label.setStyleSheet("color: #27ae60; font-weight: bold;")
+            theme.set_tone(self.status_label, "success")
         else:
             self.status_label.setText(f" [ERR] {msg}")
-            self.status_label.setStyleSheet("color: #e74c3c; font-weight: bold;")
+            theme.set_tone(self.status_label, "danger")
 
     def _save(self):
         self.settings["aws_region"] = self.region_edit.text().strip()
@@ -319,18 +320,27 @@ class LoginWindow(QDialog):
         h_layout.setContentsMargins(0, 0, 0, 0)
         h_layout.setSpacing(2)
 
-        title = QLabel("Sentrix")
-        title.setFont(QFont("Arial", 22, QFont.Weight.Bold))
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setStyleSheet("color: #1a252f; letter-spacing: 1px;")
+        # The Sentrix logo (mark, wordmark and tagline); plain text if the artwork is missing
+        logo = branding.logo_pixmap(200)
+        if not logo.isNull():
+            title = QLabel()
+            title.setPixmap(logo)
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            title.setAccessibleName("Sentrix - Vehicle Surveillance")
+            h_layout.addWidget(title)
+        else:
+            title = QLabel("Sentrix")
+            title.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            theme.set_tone(title, "")
 
-        subtitle = QLabel("Vehicle Surveillance & AI Intelligence")
-        subtitle.setFont(QFont("Arial", 10))
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle.setStyleSheet("color: #7f8c8d; margin-bottom: 8px;")
+            subtitle = QLabel("Vehicle Surveillance & AI Intelligence")
+            subtitle.setFont(QFont("Segoe UI", 10))
+            subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            theme.set_tone(subtitle, "muted")
 
-        h_layout.addWidget(title)
-        h_layout.addWidget(subtitle)
+            h_layout.addWidget(title)
+            h_layout.addWidget(subtitle)
         main_layout.addWidget(header)
 
         # Stacked Widget for Auth Views
@@ -346,26 +356,25 @@ class LoginWindow(QDialog):
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFixedHeight(4)
         self.progress_bar.setVisible(False)
-        self.progress_bar.setStyleSheet("QProgressBar::chunk { background-color: #3498db; }")
         main_layout.addWidget(self.progress_bar)
 
         # Global Status / Alert Label
         self.status_label = QLabel("")
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet("color: #e74c3c; font-size: 11px;")
+        theme.set_tone(self.status_label, "danger")
         main_layout.addWidget(self.status_label)
 
         # Bottom Bar: AWS Config & Demo bypass info
         footer_layout = QHBoxLayout()
         self.aws_config_btn = QPushButton("⚙ Configure AWS")
         self.aws_config_btn.setFlat(True)
-        self.aws_config_btn.setStyleSheet("color: #3498db; font-size: 11px; text-decoration: underline;")
+        theme.set_variant(self.aws_config_btn, "link")
         self.aws_config_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.aws_config_btn.clicked.connect(self._open_cognito_config)
 
         demo_hint = QLabel("Demo: username='demo', password='demo'")
-        demo_hint.setStyleSheet("color: #95a5a6; font-size: 10px;")
+        theme.set_tone(demo_hint, "muted")
 
         footer_layout.addWidget(self.aws_config_btn)
         footer_layout.addStretch()
@@ -406,30 +415,19 @@ class LoginWindow(QDialog):
         self.signin_btn = QPushButton("Sign In")
         self.signin_btn.setMinimumHeight(38)
         self.signin_btn.setDefault(True)
-        self.signin_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #2980b9;
-                color: white;
-                font-weight: bold;
-                font-size: 13px;
-                border-radius: 6px;
-            }
-            QPushButton:hover { background-color: #3498db; }
-            QPushButton:pressed { background-color: #1f618d; }
-            QPushButton:disabled { background-color: #bdc3c7; }
-        """)
+        theme.set_variant(self.signin_btn, "primary")
         layout.addWidget(self.signin_btn)
 
         # Links
         links_layout = QHBoxLayout()
         self.to_signup_btn = QPushButton("Create Account (Sign Up)")
         self.to_signup_btn.setFlat(True)
-        self.to_signup_btn.setStyleSheet("color: #2980b9; font-size: 12px; font-weight: 500;")
+        theme.set_variant(self.to_signup_btn, "link")
         self.to_signup_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.to_forgot_btn = QPushButton("Forgot Password?")
         self.to_forgot_btn.setFlat(True)
-        self.to_forgot_btn.setStyleSheet("color: #7f8c8d; font-size: 11px;")
+        theme.set_variant(self.to_forgot_btn, "link")
         self.to_forgot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         links_layout.addWidget(self.to_signup_btn)
@@ -451,8 +449,8 @@ class LoginWindow(QDialog):
         layout.setSpacing(10)
 
         header_lbl = QLabel("Create a New Account")
-        header_lbl.setFont(QFont("Arial", 13, QFont.Weight.Bold))
-        header_lbl.setStyleSheet("color: #2c3e50;")
+        header_lbl.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+        theme.set_tone(header_lbl, "")
         layout.addWidget(header_lbl)
 
         form = QFormLayout()
@@ -483,28 +481,18 @@ class LoginWindow(QDialog):
         layout.addLayout(form)
 
         info = QLabel(" A verification code will be sent to your email to verify your identity.")
-        info.setStyleSheet("color: #7f8c8d; font-size: 10px;")
+        theme.set_tone(info, "muted")
         info.setWordWrap(True)
         layout.addWidget(info)
 
         self.signup_submit_btn = QPushButton("Send Verification Code & Sign Up")
         self.signup_submit_btn.setMinimumHeight(36)
-        self.signup_submit_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #27ae60;
-                color: white;
-                font-weight: bold;
-                font-size: 12px;
-                border-radius: 5px;
-            }
-            QPushButton:hover { background-color: #2ecc71; }
-            QPushButton:disabled { background-color: #bdc3c7; }
-        """)
+        theme.set_variant(self.signup_submit_btn, "primary")
         layout.addWidget(self.signup_submit_btn)
 
         self.signup_to_signin_btn = QPushButton("← Already have an account? Sign In")
         self.signup_to_signin_btn.setFlat(True)
-        self.signup_to_signin_btn.setStyleSheet("color: #3498db; font-size: 11px;")
+        theme.set_variant(self.signup_to_signin_btn, "link")
         self.signup_to_signin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         layout.addWidget(self.signup_to_signin_btn)
 
@@ -522,13 +510,13 @@ class LoginWindow(QDialog):
         layout.setSpacing(10)
 
         header_lbl = QLabel("Verify Your Email Address")
-        header_lbl.setFont(QFont("Arial", 13, QFont.Weight.Bold))
-        header_lbl.setStyleSheet("color: #2c3e50;")
+        header_lbl.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+        theme.set_tone(header_lbl, "")
         layout.addWidget(header_lbl)
 
         self.verify_info_lbl = QLabel("We sent a 6-digit confirmation code to your email. Enter it below to activate your account:")
         self.verify_info_lbl.setWordWrap(True)
-        self.verify_info_lbl.setStyleSheet("color: #555; font-size: 11px;")
+        theme.set_tone(self.verify_info_lbl, "muted")
         layout.addWidget(self.verify_info_lbl)
 
         form = QFormLayout()
@@ -543,7 +531,7 @@ class LoginWindow(QDialog):
         self.verify_code_input.setPlaceholderText("e.g. 123456")
         self.verify_code_input.setMaxLength(10)
         self.verify_code_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.verify_code_input.setFont(QFont("Arial", 14, QFont.Weight.Bold))
+        self.verify_code_input.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))
         self.verify_code_input.setMinimumHeight(38)
         self.verify_code_input.setStyleSheet("letter-spacing: 4px;")
         form.addRow("Verification Code:", self.verify_code_input)
@@ -552,29 +540,19 @@ class LoginWindow(QDialog):
 
         self.verify_submit_btn = QPushButton("Verify Email & Activate Account")
         self.verify_submit_btn.setMinimumHeight(36)
-        self.verify_submit_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #2980b9;
-                color: white;
-                font-weight: bold;
-                font-size: 12px;
-                border-radius: 5px;
-            }
-            QPushButton:hover { background-color: #3498db; }
-            QPushButton:disabled { background-color: #bdc3c7; }
-        """)
+        theme.set_variant(self.verify_submit_btn, "primary")
         layout.addWidget(self.verify_submit_btn)
 
         # Resend code row
         resend_row = QHBoxLayout()
         self.resend_code_btn = QPushButton("Resend Confirmation Code")
         self.resend_code_btn.setFlat(True)
-        self.resend_code_btn.setStyleSheet("color: #e67e22; font-size: 11px; font-weight: bold;")
+        theme.set_variant(self.resend_code_btn, "link")
         self.resend_code_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.verify_back_to_signin_btn = QPushButton("← Back to Sign In")
         self.verify_back_to_signin_btn.setFlat(True)
-        self.verify_back_to_signin_btn.setStyleSheet("color: #7f8c8d; font-size: 11px;")
+        theme.set_variant(self.verify_back_to_signin_btn, "link")
         self.verify_back_to_signin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         resend_row.addWidget(self.resend_code_btn)
@@ -596,8 +574,8 @@ class LoginWindow(QDialog):
         layout.setSpacing(10)
 
         header_lbl = QLabel("Reset Password")
-        header_lbl.setFont(QFont("Arial", 13, QFont.Weight.Bold))
-        header_lbl.setStyleSheet("color: #2c3e50;")
+        header_lbl.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
+        theme.set_tone(header_lbl, "")
         layout.addWidget(header_lbl)
 
         form = QFormLayout()
@@ -609,7 +587,7 @@ class LoginWindow(QDialog):
         form.addRow("Account Email:", self.forgot_username_input)
 
         self.forgot_send_code_btn = QPushButton("Send Reset Code to Email")
-        self.forgot_send_code_btn.setStyleSheet("background-color: #f39c12; color: white; font-weight: bold; border-radius: 4px; padding: 4px;")
+        theme.set_variant(self.forgot_send_code_btn, "primary")
         form.addRow("", self.forgot_send_code_btn)
 
         self.forgot_code_input = QLineEdit()
@@ -627,22 +605,12 @@ class LoginWindow(QDialog):
 
         self.forgot_submit_btn = QPushButton("Set New Password & Proceed")
         self.forgot_submit_btn.setMinimumHeight(36)
-        self.forgot_submit_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #27ae60;
-                color: white;
-                font-weight: bold;
-                font-size: 12px;
-                border-radius: 5px;
-            }
-            QPushButton:hover { background-color: #2ecc71; }
-            QPushButton:disabled { background-color: #bdc3c7; }
-        """)
+        theme.set_variant(self.forgot_submit_btn, "primary")
         layout.addWidget(self.forgot_submit_btn)
 
         self.forgot_back_to_signin_btn = QPushButton("← Back to Sign In")
         self.forgot_back_to_signin_btn.setFlat(True)
-        self.forgot_back_to_signin_btn.setStyleSheet("color: #3498db; font-size: 11px;")
+        theme.set_variant(self.forgot_back_to_signin_btn, "link")
         self.forgot_back_to_signin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         layout.addWidget(self.forgot_back_to_signin_btn)
 
@@ -700,15 +668,15 @@ class LoginWindow(QDialog):
 
         if loading and message:
             self.status_label.setText(message)
-            self.status_label.setStyleSheet("color: #3498db; font-size: 11px;")
+            theme.set_tone(self.status_label, "accent")
 
     def _show_error(self, message: str):
         self.status_label.setText(f"[!] {message}")
-        self.status_label.setStyleSheet("color: #e74c3c; font-weight: bold; font-size: 11px;")
+        theme.set_tone(self.status_label, "danger")
 
     def _show_success(self, message: str):
         self.status_label.setText(f"[OK] {message}")
-        self.status_label.setStyleSheet("color: #27ae60; font-weight: bold; font-size: 11px;")
+        theme.set_tone(self.status_label, "success")
 
     def _open_cognito_config(self):
         dlg = CognitoConfigDialog(self.settings, self)

@@ -75,6 +75,36 @@ class AppSettings(TypedDict, total=False):
     ocrspace_api_key: str           # OCR.Space API key
     huggingface_ocr_enabled: bool   # Enable Hugging Face OCR
     paddle_ocr_enabled: bool        # Enable PaddleOCR
+    paddle_rec_enabled: bool        # PaddleOCR text-line model on located plates (offline)
+
+    # Multi-camera monitoring
+    aws_dynamodb_observations_table: str
+    aws_dynamodb_events_table: str
+    multicam_grid_layout: int            # tiles per side: 2, 4 or 6
+    multicam_default_interval_ms: int    # default minimum gap between AI passes per camera
+    multicam_max_frame_width: int        # frames wider than this are downscaled at capture
+    display_timezone: str                # IANA name, "" = system local time
+    ocr_cloud_fallback: str              # "keyed" | "all" | "off"
+    ocr_max_passes_per_track: int
+    plate_reliable_confidence: float
+    plate_min_confidence: float          # weaker OCR text is not recorded as a plate at all
+    plate_snapshot_verification: bool    # re-read each vehicle's sharpest snapshots before publishing
+    plate_verify_max_crops: int          # plate views read carefully per vehicle
+    plate_early_lock: bool               # publish as soon as repeated readings agree strongly
+    plate_result_max_wait_s: float       # publish vehicles that stay in view after this long
+    duplicate_window_s: float            # same plate on one camera within this: the same vehicle
+    track_min_start_confidence: float    # weaker detections never start a vehicle track
+    cloud_snapshots_enabled: bool        # upload each vehicle's snapshot (private S3) for the website
+    reid_backend: str                    # "histogram" | "mobilenet"
+    reid_window_minutes: int
+    reid_probable_threshold: float
+    reid_min_appearance: float
+    camera_travel_times: list            # [{"from": id, "to": id, "min_s": n, "max_s": n}]
+    track_max_lost_seconds: float
+    event_cooldown_seconds: int
+    evidence_retention_days: int
+    evidence_max_mb: int
+    web_bridge_enabled: bool             # let the local web dashboard see camera status and previews
 
 
 # Default settings
@@ -120,6 +150,36 @@ DEFAULT_SETTINGS: AppSettings = {
     "ocrspace_api_key": os.environ.get("OCRSPACE_API_KEY", ""),
     "huggingface_ocr_enabled": True,
     "paddle_ocr_enabled": True,
+    "paddle_rec_enabled": True,
+
+    # Multi-camera monitoring
+    "aws_dynamodb_observations_table": os.environ.get("DYNAMODB_OBSERVATIONS_TABLE", "Sentrix-observations"),
+    "aws_dynamodb_events_table": os.environ.get("DYNAMODB_EVENTS_TABLE", "Sentrix-events"),
+    "multicam_grid_layout": 2,
+    "multicam_default_interval_ms": 250,
+    "multicam_max_frame_width": 1280,
+    "display_timezone": "",
+    "ocr_cloud_fallback": "keyed",
+    "ocr_max_passes_per_track": 8,
+    "plate_reliable_confidence": 0.6,
+    "plate_min_confidence": 0.30,
+    "plate_snapshot_verification": True,
+    "plate_verify_max_crops": 2,
+    "plate_early_lock": True,
+    "plate_result_max_wait_s": 10.0,
+    "duplicate_window_s": 30.0,
+    "track_min_start_confidence": 0.25,
+    "cloud_snapshots_enabled": True,
+    "reid_backend": "histogram",
+    "reid_window_minutes": 120,
+    "reid_probable_threshold": 0.78,
+    "reid_min_appearance": 0.80,
+    "camera_travel_times": [],
+    "track_max_lost_seconds": 3.0,
+    "event_cooldown_seconds": 120,
+    "evidence_retention_days": 30,
+    "evidence_max_mb": 2048,
+    "web_bridge_enabled": True,
 }
 
 
@@ -179,8 +239,10 @@ def load_settings() -> AppSettings:
                     settings[key] = max(1024, min(65535, int(value)))
                 elif key == "sync_interval_seconds":
                     settings[key] = max(10, int(value))
-                elif key in ["ocr_enabled", "color_detection_enabled", "make_model_enabled", 
-                             "huggingface_ocr_enabled", "paddle_ocr_enabled", "aws_vehicle_processing_enabled"]:
+                elif key in ["ocr_enabled", "color_detection_enabled", "make_model_enabled",
+                             "huggingface_ocr_enabled", "paddle_ocr_enabled", "aws_vehicle_processing_enabled",
+                             "paddle_rec_enabled", "plate_snapshot_verification", "plate_early_lock",
+                             "cloud_snapshots_enabled"]:
                     settings[key] = bool(value)
                 elif key == "overlay_mode" and value in ["boxes", "minimal", "off"]:
                     settings[key] = value
@@ -247,6 +309,33 @@ def save_settings(settings: AppSettings) -> bool:
         return False
 
 
+def update_setting(key: str, value: Any) -> bool:
+    """
+    Persist a single setting without rewriting the rest.
+
+    Only the keys already present in settings.json plus this one are written, so
+    values that currently come from environment variables (.env) are not copied
+    into the file as a side effect.
+    """
+    settings_path = get_settings_path()
+    temp_path = settings_path.with_suffix('.json.tmp')
+    try:
+        data: Dict[str, Any] = {}
+        if settings_path.exists():
+            with open(settings_path, 'r', encoding='utf-8') as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+        data[key] = value
+        with open(temp_path, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        temp_path.replace(settings_path)
+        return True
+    except Exception as e:
+        logger.error(f"Error updating setting {key}: {e}")
+        return False
+
+
 def _validate_settings(settings: AppSettings) -> Dict[str, Any]:
     """Validate and sanitize settings before saving."""
     validated = {}
@@ -269,7 +358,9 @@ def _validate_settings(settings: AppSettings) -> Dict[str, Any]:
         elif key == "sync_interval_seconds":
             validated[key] = max(10, int(value))
         elif key in ["ocr_enabled", "color_detection_enabled", "make_model_enabled",
-                     "huggingface_ocr_enabled", "paddle_ocr_enabled", "aws_vehicle_processing_enabled"]:
+                     "huggingface_ocr_enabled", "paddle_ocr_enabled", "aws_vehicle_processing_enabled",
+                     "paddle_rec_enabled", "plate_snapshot_verification", "plate_early_lock",
+                             "cloud_snapshots_enabled"]:
             validated[key] = bool(value)
         elif key == "overlay_mode":
             validated[key] = value if value in ["boxes", "minimal", "off"] else default_value

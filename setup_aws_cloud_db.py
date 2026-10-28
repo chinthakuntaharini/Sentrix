@@ -154,6 +154,8 @@ DYNAMODB_DETECTIONS_TABLE={settings.get('aws_dynamodb_detections_table', 'Sentri
 DYNAMODB_WATCHLIST_TABLE={settings.get('aws_dynamodb_watchlist_table', 'Sentrix-watchlist')}
 DYNAMODB_ALERTS_TABLE={settings.get('aws_dynamodb_alerts_table', 'Sentrix-alerts')}
 DYNAMODB_VEHICLES_TABLE={settings.get('aws_dynamodb_vehicles_table', 'sentrix-vehicles')}
+DYNAMODB_OBSERVATIONS_TABLE={settings.get('aws_dynamodb_observations_table', 'Sentrix-observations')}
+DYNAMODB_EVENTS_TABLE={settings.get('aws_dynamodb_events_table', 'Sentrix-events')}
 
 # AWS Cognito Authentication
 COGNITO_USER_POOL_ID={settings.get('cognito_user_pool_id', '')}

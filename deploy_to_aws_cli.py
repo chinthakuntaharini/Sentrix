@@ -167,7 +167,7 @@ def deploy_lambda_function(lambda_client, role_arn: str, zip_path: Path) -> str:
             Runtime="python3.11",
             Handler="web.lambda_handler.handler",
             Timeout=30,
-            MemorySize=256,
+            MemorySize=1024,
             Environment={"Variables": env_vars}
         )
         print(f"    [OK] Function {FUNCTION_NAME} updated successfully")
@@ -186,7 +186,7 @@ def deploy_lambda_function(lambda_client, role_arn: str, zip_path: Path) -> str:
                         Code={"ZipFile": zip_bytes},
                         Description="Sentrix Live Vehicle Surveillance PWA and Analytics Web App",
                         Timeout=30,
-                        MemorySize=256,
+                        MemorySize=1024,
                         Environment={"Variables": env_vars}
                     )
                     print(f"    [OK] Function {FUNCTION_NAME} created successfully")

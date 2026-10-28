@@ -118,7 +118,10 @@ class SentrixApp(QObject):
                 detections_table=self.settings.get('aws_dynamodb_detections_table', 'Sentrix-detections'),
                 watchlist_table=self.settings.get('aws_dynamodb_watchlist_table', 'Sentrix-watchlist'),
                 alerts_table=self.settings.get('aws_dynamodb_alerts_table', 'Sentrix-alerts'),
-                vehicles_table=self.settings.get('aws_dynamodb_vehicles_table', 'sentrix-vehicles')
+                vehicles_table=self.settings.get('aws_dynamodb_vehicles_table', 'sentrix-vehicles'),
+                observations_table=self.settings.get('aws_dynamodb_observations_table', 'Sentrix-observations'),
+                events_table=self.settings.get('aws_dynamodb_events_table', 'Sentrix-events'),
+                s3_bucket=self.settings.get('aws_s3_bucket', '')
             )
             # Wire token auto-refresh
             self.db_manager.set_token_refresh_callback(self._refresh_tokens)
@@ -200,7 +203,8 @@ class SentrixApp(QObject):
             self.main_window = MainWindow(
                 auth_tokens=self.auth_tokens,
                 settings=self.settings,
-                db_manager=self.db_manager
+                db_manager=self.db_manager,
+                preloaded=self   # reuse the components loaded above instead of loading them twice
             )
 
             # Wire session expiry from LoginWindow
@@ -237,17 +241,17 @@ class SentrixApp(QObject):
         from PyQt6.QtCore import Qt, QTimer
 
         steps = [
-            (" Loading AI engine...", self._try_import_torch),
-            (" Loading vehicle detector...", self._try_import_yolo),
-            (" Loading OCR engines...", self._try_import_easyocr),
-            (" Loading classifiers...", self._try_import_classifiers),
-            ("[WARN]  Loading alert system...", self._try_import_alerts),
-            ("[OK] Finalizing initialization...", self._finalize_init),
+            ("Loading AI engine...", self._try_import_torch),
+            ("Loading vehicle detector...", self._try_import_yolo),
+            ("Loading OCR engines...", self._try_import_easyocr),
+            ("Loading classifiers...", self._try_import_classifiers),
+            ("Loading alert system...", self._try_import_alerts),
+            ("Finalizing initialization...", self._finalize_init),
         ]
 
         # Enhanced progress dialog with better styling
         progress = QProgressDialog()
-        progress.setWindowTitle("[API] Sentrix - Starting Up")
+        progress.setWindowTitle("Sentrix - Starting up")
         progress.setWindowModality(Qt.WindowModality.ApplicationModal)
         progress.setMinimumDuration(0)
         progress.setMinimumWidth(450)
@@ -256,31 +260,6 @@ class SentrixApp(QObject):
         progress.setRange(0, len(steps))
         progress.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
         
-        # Style the progress dialog
-        progress.setStyleSheet("""
-            QProgressDialog {
-                font-size: 12px;
-                background-color: #f0f0f0;
-                border: 2px solid #4CAF50;
-                border-radius: 10px;
-            }
-            QProgressBar {
-                border: 2px solid #ddd;
-                border-radius: 5px;
-                background-color: #fff;
-                text-align: center;
-                font-weight: bold;
-            }
-            QProgressBar::chunk {
-                background-color: #4CAF50;
-                border-radius: 3px;
-            }
-            QLabel {
-                font-size: 11px;
-                color: #333;
-                padding: 5px;
-            }
-        """)
         
         progress.show()
         
@@ -412,6 +391,20 @@ class SentrixApp(QObject):
                     logger.warning(f"PaddleOCR initialization failed (compatibility issues): {e}")
                     self._preloaded_ocr_reader.paddle_ocr = None
                 
+                # 6. PaddleOCR plate recogniser: reads the plate crop found by the plate model.
+                #    Its model loads in the background; plates are read with EasyOCR until then.
+                try:
+                    if self.settings.get('paddle_rec_enabled', True):
+                        from ocr.paddle_rec import PaddleTextRecognizer
+                        self._preloaded_ocr_reader.paddle_rec = PaddleTextRecognizer(lazy=True)
+                        self._preloaded_ocr_reader.paddle_rec.start_loading()
+                        available_ocr.append("PaddleOCR plate recogniser (loading)")
+                    else:
+                        self._preloaded_ocr_reader.paddle_rec = None
+                except Exception as e:
+                    logger.warning(f"PaddleOCR plate recogniser unavailable: {e}")
+                    self._preloaded_ocr_reader.paddle_rec = None
+
                 # EasyOCR is always available as fallback
                 available_ocr.append("EasyOCR")
                 

@@ -1,188 +1,147 @@
 /**
- * Sentrix PWA, Mobile Install Manager & Audio Haptics
+ * Sentrix PWA support: service worker registration and updates, app installation,
+ * and the alert tone / vibration used for notifications.
+ *
+ * Exposes window.SentrixPWA; the rest of the app decides when to call it.
  */
+(function () {
+  'use strict';
 
-let deferredInstallPrompt = null;
-let soundEnabled = true;
-let isAppInstalled = false;
+  var listeners = [];
+  var deferredPrompt = null;
+  var registration = null;
+  var updateReady = false;
+  var reloading = false;
+  var audioContext = null;
 
-// Check if running in standalone PWA mode
-if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) {
-  isAppInstalled = true;
-  console.log('[PWA] Running in installed standalone mode');
-}
+  var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    || window.navigator.standalone === true;
 
-// Register Service Worker
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js')
-      .then((reg) => {
-        console.log('[PWA] ServiceWorker registered:', reg.scope);
-      })
-      .catch((err) => {
-        console.warn('[PWA] ServiceWorker registration notice:', err);
-      });
-  });
-}
-
-// Android / Desktop beforeinstallprompt capture
-window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
-  deferredInstallPrompt = e;
-  console.log('[PWA] Captured beforeinstallprompt event');
-  updateInstallButtonState(true);
-});
-
-// App installed event
-window.addEventListener('appinstalled', () => {
-  console.log('[PWA] App successfully installed');
-  isAppInstalled = true;
-  deferredInstallPrompt = null;
-  updateInstallButtonState(false);
-  showToast('Sentrix App Installed Successfully! 🚀', 'success');
-});
-
-// Update button visibility
-function updateInstallButtonState(canPrompt) {
-  const installBtns = document.querySelectorAll('.btn-install-trigger');
-  installBtns.forEach(btn => {
-    if (isAppInstalled) {
-      btn.style.display = 'none';
-    } else {
-      btn.style.display = 'inline-flex';
-    }
-  });
-}
-
-// Trigger installation or show mobile guide
-function triggerPWAInstall() {
-  triggerHaptic(20);
-
-  // If native Android prompt available
-  if (deferredInstallPrompt) {
-    deferredInstallPrompt.prompt();
-    deferredInstallPrompt.userChoice.then((choiceResult) => {
-      if (choiceResult.outcome === 'accepted') {
-        console.log('[PWA] User accepted install');
-      }
-      deferredInstallPrompt = null;
+  function notify() {
+    listeners.forEach(function (fn) {
+      try { fn(); } catch (e) { /* a listener must not break the others */ }
     });
-    return;
   }
 
-  // Otherwise show smart installation guide modal (for iOS Safari, Android Chrome, in-app webviews)
-  openInstallGuideModal();
-}
+  // ---------------------------------------------------------------- service worker
 
-// Open smart step-by-step install guide modal
-function openInstallGuideModal() {
-  const modal = document.getElementById('installGuideModal');
-  if (!modal) return;
+  function watch(worker) {
+    if (!worker) { return; }
+    worker.addEventListener('statechange', function () {
+      // "installed" while another worker controls the page means: a new version is waiting.
+      if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+        updateReady = true;
+        notify();
+      }
+    });
+  }
 
-  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
-  const isAndroid = /Android/.test(navigator.userAgent);
-  const guideContent = document.getElementById('installGuideContent');
+  function register() {
+    if (!('serviceWorker' in navigator)) { return; }
+    navigator.serviceWorker.register('/sw.js').then(function (reg) {
+      registration = reg;
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        updateReady = true;
+        notify();
+      }
+      watch(reg.installing);
+      reg.addEventListener('updatefound', function () { watch(reg.installing); });
+      // A dashboard is often left open for days: look for a new version now and then.
+      window.setInterval(function () { reg.update().catch(function () {}); }, 30 * 60 * 1000);
+    }).catch(function (err) {
+      console.warn('[PWA] Service worker registration failed:', err);
+    });
 
-  if (guideContent) {
-    if (isIOS) {
-      guideContent.innerHTML = `
-        <div class="install-guide-step">
-          <div class="step-num">1</div>
-          <div class="step-text">Tap the <strong>Share</strong> button <span class="ios-icon">⎋</span> at the bottom of Safari.</div>
-        </div>
-        <div class="install-guide-step">
-          <div class="step-num">2</div>
-          <div class="step-text">Scroll down and tap <strong>"Add to Home Screen"</strong> <span class="ios-icon">＋</span>.</div>
-        </div>
-        <div class="install-guide-step">
-          <div class="step-num">3</div>
-          <div class="step-text">Tap <strong>"Add"</strong> in the top-right corner. Sentrix will appear as a native app on your phone!</div>
-        </div>
-      `;
-    } else {
-      guideContent.innerHTML = `
-        <div class="install-guide-step">
-          <div class="step-num">1</div>
-          <div class="step-text">Tap the <strong>3 Dots Menu</strong> <span class="ios-icon">⋮</span> at the top-right corner of Chrome.</div>
-        </div>
-        <div class="install-guide-step">
-          <div class="step-num">2</div>
-          <div class="step-text">Tap <strong>"Install app"</strong> or <strong>"Add to Home Screen"</strong>.</div>
-        </div>
-        <div class="install-guide-step">
-          <div class="step-num">3</div>
-          <div class="step-text">Confirm <strong>"Install"</strong> to add Sentrix to your phone apps grid with full offline capability!</div>
-        </div>
-      `;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (reloading || !updateReady) { return; }
+      reloading = true;
+      window.location.reload();
+    });
+  }
+
+  // ---------------------------------------------------------------- installation
+
+  window.addEventListener('beforeinstallprompt', function (event) {
+    event.preventDefault();
+    deferredPrompt = event;
+    notify();
+  });
+
+  window.addEventListener('appinstalled', function () {
+    deferredPrompt = null;
+    standalone = true;
+    notify();
+  });
+
+  var PWA = {
+    /** Call fn whenever the install or update state changes. */
+    onChange: function (fn) { listeners.push(fn); },
+
+    isInstalled: function () { return standalone; },
+    /** True when the browser can show its own install prompt. */
+    canPrompt: function () { return !!deferredPrompt; },
+    isIOS: function () { return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream; },
+
+    /** Shows the browser's install prompt. Resolves 'accepted', 'dismissed' or 'manual' (no prompt available). */
+    install: function () {
+      if (!deferredPrompt) { return Promise.resolve('manual'); }
+      var prompt = deferredPrompt;
+      deferredPrompt = null;
+      prompt.prompt();
+      return prompt.userChoice.then(function (choice) { notify(); return choice.outcome; });
+    },
+
+    updateAvailable: function () { return updateReady; },
+    /** Ask the browser to look for a new version. Resolves true when one is ready. */
+    checkForUpdate: function () {
+      if (!registration) { return Promise.resolve(false); }
+      return registration.update().then(function () {
+        return new Promise(function (resolve) {
+          window.setTimeout(function () { resolve(updateReady || !!registration.waiting); }, 1500);
+        });
+      }).catch(function () { return false; });
+    },
+    /** Switch to the waiting version; the page reloads itself once it has taken over. */
+    applyUpdate: function () {
+      updateReady = true;
+      if (registration && registration.waiting) {
+        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      } else {
+        window.location.reload();
+      }
+    },
+
+    /** Short vibration on devices that support it. */
+    vibrate: function (duration) {
+      if ('vibrate' in navigator) {
+        try { navigator.vibrate(duration || 15); } catch (e) { /* not allowed: ignore */ }
+      }
+    },
+
+    /** A short synthesised tone; `alert` selects the more urgent falling tone. */
+    chime: function (alert) {
+      try {
+        var Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) { return; }
+        audioContext = audioContext || new Ctx();
+        // Browsers keep audio suspended until the page has been used once
+        if (audioContext.state === 'suspended') { audioContext.resume().catch(function () {}); }
+        var now = audioContext.currentTime;
+        var osc = audioContext.createOscillator();
+        var gain = audioContext.createGain();
+        osc.type = alert ? 'sawtooth' : 'sine';
+        osc.frequency.setValueAtTime(alert ? 600 : 880, now);
+        osc.frequency.exponentialRampToValueAtTime(alert ? 380 : 1320, now + (alert ? 0.3 : 0.15));
+        gain.gain.setValueAtTime(0.12, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + (alert ? 0.35 : 0.22));
+        osc.connect(gain);
+        gain.connect(audioContext.destination);
+        osc.start();
+        osc.stop(now + (alert ? 0.4 : 0.25));
+      } catch (e) { /* audio is optional */ }
     }
-  }
+  };
 
-  modal.classList.add('active');
-}
-
-function closeInstallGuideModal() {
-  const modal = document.getElementById('installGuideModal');
-  if (modal) modal.classList.remove('active');
-}
-
-// Haptic feedback for touch interactions
-function triggerHaptic(duration = 15) {
-  if ('vibrate' in navigator) {
-    try {
-      navigator.vibrate(duration);
-    } catch (e) {}
-  }
-}
-
-// Synthesized audio feedback
-function playVehicleChime(isAlert = false) {
-  if (!soundEnabled) return;
-  try {
-    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-
-    osc.type = isAlert ? 'sawtooth' : 'sine';
-    osc.frequency.setValueAtTime(isAlert ? 600 : 880, audioCtx.currentTime);
-    if (isAlert) {
-      osc.frequency.exponentialRampToValueAtTime(380, audioCtx.currentTime + 0.3);
-    } else {
-      osc.frequency.exponentialRampToValueAtTime(1320, audioCtx.currentTime + 0.15);
-    }
-
-    gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + (isAlert ? 0.35 : 0.22));
-
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-
-    osc.start();
-    osc.stop(audioCtx.currentTime + (isAlert ? 0.4 : 0.25));
-  } catch (e) {}
-}
-
-// Toast notification
-function showToast(message, type = 'info') {
-  const container = document.getElementById('toastContainer');
-  if (!container) return;
-
-  const toast = document.createElement('div');
-  toast.className = 'toast';
-  
-  let icon = '🚗';
-  if (type === 'known') icon = '⭐️';
-  if (type === 'alert') icon = '🚨';
-  if (type === 'success') icon = '✅';
-
-  toast.innerHTML = `<span style="font-size: 1.1rem;">${icon}</span><span>${message}</span>`;
-  container.appendChild(toast);
-
-  triggerHaptic(25);
-
-  setTimeout(() => {
-    toast.style.opacity = '0';
-    toast.style.transform = 'translateY(-10px)';
-    toast.style.transition = '0.3s ease';
-    setTimeout(() => toast.remove(), 300);
-  }, 3800);
-}
+  window.SentrixPWA = PWA;
+  window.addEventListener('load', register);
+})();

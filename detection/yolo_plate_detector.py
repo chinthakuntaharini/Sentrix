@@ -1,241 +1,160 @@
 """
 YOLOv8 License Plate Detector
 
-Uses a dedicated YOLOv8 model trained specifically for license plate detection.
-Much more accurate than generic contour/edge detection methods.
+Locates number plates with a YOLOv8 model trained for that one class
+(`models/koushim_plate.pt`, class 0 = 'license_plate'). It is far more reliable
+than the classical edge/morphology search in `plate_detector.PlateDetector`,
+which is kept as the fallback when the model is missing or finds nothing.
+
+Both expose `detect_plate_candidates(vehicle_image, max_candidates)` returning
+ranked `(plate_crop, (x1, y1, x2, y2), score)` tuples, so the multi-camera
+pipeline can use either.
 """
 
 import logging
-import os
-from typing import List, Tuple, Optional
-import cv2
+import threading
+from pathlib import Path
+from typing import List, Optional, Tuple
+
 import numpy as np
-import torch
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MODEL = Path(__file__).resolve().parent.parent / "models" / "koushim_plate.pt"
+
+Candidate = Tuple[np.ndarray, Tuple[int, int, int, int], float]
+
+
 class YOLOPlateDetector:
-    """
-    YOLOv8-based license plate detector for high accuracy detection.
-    Uses a pre-trained model specifically for license plates.
-    """
-    
-    def __init__(self, model_path: str = None, confidence_threshold: float = 0.25):
-        """
-        Initialize YOLO plate detector.
-        
-        Args:
-            model_path: Path to YOLOv8 license plate model
-            confidence_threshold: Minimum confidence for detections
-        """
+    """Plate localisation with a dedicated YOLOv8 plate model."""
+
+    PAD_X = 0.06          # keep the outermost characters whole
+    PAD_Y = 0.15
+
+    def __init__(self, model_path: Optional[str] = None, confidence_threshold: float = 0.25,
+                 device: Optional[str] = None, imgsz: int = 640):
         self.confidence_threshold = confidence_threshold
-        self.device = self._get_device()
+        self.imgsz = imgsz
         self.model = None
-        self._available = False
-        
-        # Try to load license plate model
-        self._load_plate_model(model_path)
-    
-    def _get_device(self) -> str:
-        """Get the best available device."""
-        if torch.cuda.is_available():
-            return 'cuda'
-        elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
-            return 'mps'
-        else:
-            return 'cpu'
-    
-    def _load_plate_model(self, model_path: str = None):
-        """Load YOLOv8 license plate detection model."""
+        self.device = device
+        self._lock = threading.Lock()          # one inference at a time per model instance
+        path = Path(model_path) if model_path else DEFAULT_MODEL
         try:
+            if not path.exists():
+                raise FileNotFoundError(f"plate model not found: {path}")
+            import torch
             from ultralytics import YOLO
-            
-            # Try custom model first, then fallback options
-            model_paths = [
-                model_path,
-                'models/license_plate_yolo.pt',
-                'yolov8n.pt',  # Will be fine-tuned for plates
-            ]
-            
-            for path in model_paths:
-                if path and os.path.exists(path):
-                    try:
-                        self.model = YOLO(path)
-                        self.model.to(self.device)
-                        self._available = True
-                        logger.info(f"YOLOv8 plate detector loaded: {path} on {self.device}")
-                        return
-                    except Exception as e:
-                        logger.warning(f"Failed to load {path}: {e}")
-            
-            # Fallback: Use regular YOLOv8 and filter for relevant objects
-            try:
-                self.model = YOLO('yolov8n.pt')
-                self.model.to(self.device) 
-                self._available = True
-                logger.info(f"YOLOv8 plate detector (fallback mode) on {self.device}")
-            except Exception as e:
-                logger.error(f"Failed to load any YOLO model: {e}")
-                
-        except ImportError:
-            logger.error("ultralytics not available for YOLO plate detection")
-    
+            if self.device is None:
+                self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            model = YOLO(str(path))
+            names = {str(v).lower() for v in getattr(model, "names", {}).values()}
+            if not any("plate" in n for n in names):
+                # A generic detector (e.g. COCO yolov8n) would call bumpers and signs plates.
+                raise ValueError(f"{path.name} is not a number-plate model (classes: {sorted(names)})")
+            model.to(self.device)
+            self.model = model
+            logger.info(f"YOLO plate detector loaded: {path.name} on {self.device}")
+        except Exception as e:
+            logger.warning(f"YOLO plate detector unavailable: {e}")
+
     @property
     def is_available(self) -> bool:
-        return self._available
-    
+        return self.model is not None
+
     def detect_plates(self, image: np.ndarray) -> List[Tuple[int, int, int, int, float]]:
-        """
-        Detect license plates in image.
-        
-        Args:
-            image: Input image (BGR format)
-            
-        Returns:
-            List of (x1, y1, x2, y2, confidence) tuples
-        """
-        if not self._available or image is None or image.size == 0:
+        """Plate boxes as (x1, y1, x2, y2, confidence), most confident first."""
+        if self.model is None or image is None or image.size == 0:
             return []
-        
+        h, w = image.shape[:2]
         try:
-            # Run YOLO inference
-            results = self.model(image, verbose=False, conf=self.confidence_threshold)
-            
-            plates = []
-            for result in results:
-                if result.boxes is not None:
-                    for box in result.boxes:
-                        # Get bounding box coordinates
-                        x1, y1, x2, y2 = box.xyxy[0].cpu().numpy()
-                        confidence = float(box.conf[0])
-                        
-                        # For general YOLO, we need to be more selective
-                        # Look for rectangular objects that could be plates
-                        if confidence >= self.confidence_threshold:
-                            # Ensure coordinates are within image bounds
-                            h, w = image.shape[:2]
-                            x1 = max(0, min(w-1, int(x1)))
-                            y1 = max(0, min(h-1, int(y1)))
-                            x2 = max(x1+1, min(w, int(x2)))
-                            y2 = max(y1+1, min(h, int(y2)))
-                            
-                            # Basic size filtering for plates
-                            width = x2 - x1
-                            height = y2 - y1
-                            aspect_ratio = width / height if height > 0 else 0
-                            
-                            # License plates are typically 2:1 to 5:1 aspect ratio
-                            # Also check if it's a reasonable size and position
-                            area = width * height
-                            image_area = w * h
-                            relative_area = area / image_area
-                            
-                            # More generous filtering since general YOLO may miss some plates
-                            if (width > 20 and height > 8 and 
-                                1.2 <= aspect_ratio <= 10.0 and  # More generous ratio
-                                area > 200 and  # Minimum area
-                                relative_area < 0.3):  # Not too large relative to image
-                                
-                                # Lower the confidence threshold for potential plates
-                                adjusted_confidence = confidence * 0.7  # Reduce confidence since it's not plate-specific
-                                plates.append((x1, y1, x2, y2, adjusted_confidence))
-            
-            # Sort by confidence (highest first)
-            plates.sort(key=lambda x: x[4], reverse=True)
-            
-            logger.debug(f"YOLO detected {len(plates)} potential plates")
-            return plates
-            
+            with self._lock:
+                result = self.model(image, conf=self.confidence_threshold, imgsz=self.imgsz,
+                                    device=self.device, verbose=False)[0]
         except Exception as e:
-            logger.warning(f"YOLO plate detection error: {e}")
+            logger.debug(f"YOLO plate detection error: {e}")
             return []
-    
-    def detect_best_plate(self, image: np.ndarray) -> Optional[np.ndarray]:
+        boxes = []
+        if result.boxes is not None and len(result.boxes):
+            for (x1, y1, x2, y2), conf in zip(result.boxes.xyxy.cpu().numpy(), result.boxes.conf.cpu().numpy()):
+                x1, y1 = max(0, int(x1)), max(0, int(y1))
+                x2, y2 = min(w, int(x2)), min(h, int(y2))
+                if x2 - x1 >= 12 and y2 - y1 >= 6:
+                    boxes.append((x1, y1, x2, y2, float(conf)))
+        boxes.sort(key=lambda b: b[4], reverse=True)
+        return boxes
+
+    def detect_plate_candidates(self, vehicle_image: np.ndarray, max_candidates: int = 2) -> List[Candidate]:
+        """Ranked plate crops inside a vehicle crop.
+
+        A vehicle crop can also show part of the next vehicle (and its plate), so
+        the ranking favours plates near the bottom centre of this vehicle.
         """
-        Detect the best license plate in the image.
-        
-        Args:
-            image: Input image (BGR format)
-            
-        Returns:
-            Cropped plate image or None if no plate found
-        """
-        plates = self.detect_plates(image)
-        
-        if not plates:
-            return None
-        
-        # Return the highest confidence plate
-        x1, y1, x2, y2, confidence = plates[0]
-        
-        try:
-            plate_crop = image[y1:y2, x1:x2]
-            if plate_crop.size > 0:
-                return plate_crop
-        except Exception as e:
-            logger.warning(f"Plate cropping error: {e}")
-        
-        return None
-    
-    def detect_all_plates(self, image: np.ndarray) -> List[np.ndarray]:
-        """
-        Detect all license plates in the image.
-        
-        Args:
-            image: Input image (BGR format)
-            
-        Returns:
-            List of cropped plate images
-        """
-        plates = self.detect_plates(image)
-        
-        plate_crops = []
-        for x1, y1, x2, y2, confidence in plates:
-            try:
-                plate_crop = image[y1:y2, x1:x2]
-                if plate_crop.size > 0:
-                    plate_crops.append(plate_crop)
-            except Exception as e:
-                logger.warning(f"Plate cropping error: {e}")
-        
-        return plate_crops
+        if vehicle_image is None or vehicle_image.size == 0:
+            return []
+        vh, vw = vehicle_image.shape[:2]
+        ranked = []
+        for x1, y1, x2, y2, conf in self.detect_plates(vehicle_image):
+            cx, cy = (x1 + x2) / 2.0 / vw, (y1 + y2) / 2.0 / vh
+            position = (1.0 - min(1.0, abs(cx - 0.5) * 1.2)) * (0.6 + 0.4 * cy)
+            ranked.append((conf * (0.5 + 0.5 * position), (x1, y1, x2, y2)))
+        ranked.sort(key=lambda item: item[0], reverse=True)
+
+        out: List[Candidate] = []
+        for score, (x1, y1, x2, y2) in ranked[:max_candidates]:
+            px, py = int((x2 - x1) * self.PAD_X), int((y2 - y1) * self.PAD_Y)
+            box = (max(0, x1 - px), max(0, y1 - py), min(vw, x2 + px), min(vh, y2 + py))
+            crop = vehicle_image[box[1]:box[3], box[0]:box[2]]
+            if crop.size:
+                out.append((crop, box, float(score)))
+        return out
 
 
-def download_plate_model():
-    """Download a dedicated license plate detection model."""
-    try:
-        import requests
-        from pathlib import Path
-        
-        # Create models directory
-        models_dir = Path("models")
-        models_dir.mkdir(exist_ok=True)
-        
-        # License plate model URL (example - would need actual model)
-        model_url = "https://github.com/ultralytics/yolov5/releases/download/v7.0/yolov8n.pt"
-        model_path = models_dir / "license_plate_yolo.pt"
-        
-        if not model_path.exists():
-            logger.info("Downloading license plate detection model...")
-            response = requests.get(model_url, stream=True)
-            response.raise_for_status()
-            
-            with open(model_path, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    f.write(chunk)
-            
-            logger.info(f"Model downloaded: {model_path}")
-            return str(model_path)
-        
-        return str(model_path)
-        
-    except Exception as e:
-        logger.warning(f"Failed to download plate model: {e}")
-        return None
+class PlateLocator:
+    """The trained detector first; the classical detector when it finds nothing.
+
+    `locate()` also says how far each crop can be trusted to really be a plate:
+    the classical search also fires on grilles, stickers and signs, so text read
+    from its crops counts for less (see multicam.plate_image.locate_plate_candidates).
+    """
+
+    TRUST_TRAINED = 1.0
+    TRUST_CLASSICAL = 0.75
+
+    def __init__(self, primary: Optional[YOLOPlateDetector] = None, fallback=None):
+        self.primary = primary if primary is not None and primary.is_available else None
+        self.fallback = fallback
+
+    @property
+    def is_available(self) -> bool:
+        return self.primary is not None or self.fallback is not None
+
+    @property
+    def name(self) -> str:
+        return "YOLO plate model" if self.primary is not None else "classical"
+
+    def locate(self, vehicle_image: np.ndarray, max_candidates: int = 2) -> List[Tuple[np.ndarray, float, float]]:
+        """Ranked (plate_crop, score, trust) candidates."""
+        if self.primary is not None:
+            found = self.primary.detect_plate_candidates(vehicle_image, max_candidates)
+            if found:
+                return [(crop, score, self.TRUST_TRAINED) for crop, _box, score in found]
+        if self.fallback is not None:
+            return [(crop, score, self.TRUST_CLASSICAL) for crop, _box, score in
+                    self.fallback.detect_plate_candidates(vehicle_image, max_candidates=max_candidates)]
+        return []
+
+    def detect_plate_candidates(self, vehicle_image: np.ndarray, max_candidates: int = 2) -> List[Candidate]:
+        if self.primary is not None:
+            found = self.primary.detect_plate_candidates(vehicle_image, max_candidates)
+            if found:
+                return found
+        if self.fallback is not None:
+            return self.fallback.detect_plate_candidates(vehicle_image, max_candidates=max_candidates)
+        return []
 
 
-if __name__ == "__main__":
-    # Test the plate detector
-    detector = YOLOPlateDetector()
-    print(f"YOLO Plate Detector available: {detector.is_available}")
-    print(f"Device: {detector.device}")
+def build_plate_locator(model_path: Optional[str] = None) -> PlateLocator:
+    """The best plate locator this installation supports."""
+    from detection.plate_detector import PlateDetector
+    yolo = YOLOPlateDetector(model_path)
+    return PlateLocator(yolo if yolo.is_available else None, PlateDetector())

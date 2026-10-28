@@ -74,6 +74,12 @@ def handler(event, context):
         else:
             environ[f"HTTP_{key}"] = v
 
+    # Payload v2 (Function URL / HTTP API) delivers cookies in their own list, not as a header.
+    # Without this the dashboard's sign-in session would never reach Flask.
+    cookies = event.get("cookies")
+    if cookies and "HTTP_COOKIE" not in environ:
+        environ["HTTP_COOKIE"] = "; ".join(cookies)
+
     # 4. Invoke Flask WSGI App
     response_status = ["200 OK"]
     response_headers = []

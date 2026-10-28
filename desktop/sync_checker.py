@@ -73,6 +73,8 @@ class SyncChecker(QObject):
             # Offline -> Online: trigger background sync
             if online:
                 self._trigger_sync()
+        elif online and self.db_manager and getattr(self.db_manager, "_buffer", None):
+            self._trigger_sync()
 
     def _trigger_sync(self):
         """Run sync_to_cloud() in a worker QThread to avoid blocking the GUI."""

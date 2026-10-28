@@ -2,6 +2,94 @@
 
 All notable changes to Sentrix will be documented in this file.
 
+## [Unreleased] - One plate per vehicle, snapshot-verified
+
+### Added
+- **Vehicle snapshots on the website**: the desktop app uploads each published vehicle's snapshot to a
+  private, encrypted S3 bucket (created on first use; `aws_s3_bucket`, `cloud_snapshots_enabled`) and the
+  record points to it. Clicking a thumbnail opens the snapshot beside the vehicle's details (plate, state,
+  vehicle, when it entered and left, camera, confidence, plate check). `tools/upload_snapshots.py` adds
+  snapshots to records stored before this.
+- **Website: select several records** (checkbox per row, select-all per page) and delete them together;
+  deleting a record also deletes its snapshot.
+- **Desktop: live progress** - a vehicle's row appears as soon as it is observed and shows *Scanning...*,
+  *Extracting...*, *Verifying...* until its plate is published in the same row; a vehicle that leaves
+  without a readable plate shows *Plate not visible*.
+
+### Changed
+- **Website: every stored record is loaded** (the 300-record cap is gone; `SENTRIX_WEB_RECORD_LIMIT`
+  sets one if wanted), and plates are shown in registration spacing (`TS 09 AB 1234`).
+- **One result per vehicle**: a vehicle's plate is decided once (when it leaves, when readings agree
+  strongly, or after a maximum wait) and published once - one Detections row, one event, one cloud
+  record. Previously every change of the plate vote produced another row, so one car could appear as
+  wrong -> right -> wrong.
+- **Snapshot verification**: before publishing, the vehicle's sharpest snapshots are read again
+  carefully and compared with the video result; a credible snapshot reading wins a disagreement.
+- **Duplicate tracks are folded**: a second track of the same vehicle on one camera (lost for a moment,
+  or boxed twice by the detector) joins the existing record. The detector suppresses overlapping boxes
+  across classes, and detections below `track_min_start_confidence` never start a vehicle.
+- **Plate localisation** uses the trained plate model `models/koushim_plate.pt` (classical detector as
+  fallback, with lower weight for text read from its crops).
+- **Plate reading** adds PaddleOCR's text-line model (offline) next to EasyOCR.
+- **Plate decoding** votes inside the Indian registration layouts (single-digit Delhi districts, series
+  without I/O, more OCR confusions such as C/G and T/I/1), aligns readings with a stray character and
+  keeps fragments from out-voting whole plates.
+- Identity is decided once, with the published plate, so a tentative misread can no longer merge a
+  vehicle into another vehicle's history. The *Plate reading changed* event is no longer raised.
+- Web: `TG` (Telangana) and the other missing state codes; "No plate" placeholders no longer group every
+  unread vehicle into one pretend vehicle.
+
+## [Unreleased] - Multi-camera monitoring and vehicle history
+
+### Added
+- **Multi-camera engine** (`multicam/`): one capture thread per camera (latest frame only, automatic
+  reconnect), one shared detector with an AI scheduler, and a separate OCR/analysis thread.
+- **Camera management**: add / edit / remove / enable / disable named cameras with role, location,
+  entry/exit line or zone and per-camera processing settings (`Cameras` menu). Stream passwords are kept
+  in the OS keychain.
+- **Monitoring grid**: 2×2, 4×4 and 6×6 layouts switchable at runtime, click to enlarge, per-tile status,
+  tile assignment and paging.
+- **Within-camera tracking** (ByteTrack-style) so a visible vehicle produces one observation, not one per frame.
+- **Cross-camera identity** with *confirmed / probable / unresolved* states; probable matches are
+  reviewable and never merged automatically.
+- **Plate recognition**: crop rectification, evidence-based aggregation of repeated readings, raw OCR
+  output preserved, confidence-gated use of fallback OCR engines.
+- **Entry / exit / zone-crossing events** with de-duplication, an **Events** tab and a **History** tab
+  (plate, vehicle ID, camera, type, colour, confidence and time filters; timeline with evidence snapshots).
+- **Persistent local history** (`~/.Sentrix/sentrix_history.db`) mirrored in the background to new
+  DynamoDB tables `Sentrix-observations` and `Sentrix-events`; snapshot retention.
+- **Evaluation tooling** (`tools/evaluate.py`) and an automated test suite (`tests/`).
+
+- **Web dashboard redesign** (`web/`): sidebar navigation with Overview, Live Cameras, Vehicle Records,
+  Vehicle History, Analytics, Watchlist & Alerts and Cameras & System; light, minimal design system;
+  responsive down to phones; no third-party scripts or fonts.
+- **Web: vehicle records and history** - server-side search, filters, sorting and paging
+  (`/api/records`); chronological history per plate with date and camera filters, original OCR output,
+  movement events, evidence snapshots and clearly separated unconfirmed matches (`/api/history`).
+- **Web: cameras** - camera management through the shared camera registry and 2×2 / 4×4 / 6×6 live
+  preview grids fed by the running desktop app over a loopback-only bridge (`multicam/live_bridge.py`).
+- **Web: access control** - optional access token (`SENTRIX_WEB_TOKEN`); camera, preview and snapshot
+  endpoints are local-only without one. Security headers and a content security policy.
+- **Web: data honesty** - explicit demonstration mode, data-source status, "unavailable" instead of
+  placeholder figures, real watchlist removal, failures reported.
+- **Web tests**: backend regression tests against a recording of the original API and browser tests.
+
+### Changed
+- **Web**: the service worker is versioned with the application files and never caches API responses
+  (previously cache-first, which could keep serving old files); Chart.js and Google Fonts are no longer
+  loaded from CDNs. The dashboard requests real records only (`demo=0`); callers that send no `demo`
+  parameter get the earlier behaviour, with sample records now flagged `is_demo`.
+- **Web**: `DELETE /api/watchlist` now really removes the entry and `POST` reports database failures
+  and duplicates (both previously answered "success" regardless).
+- The main window shows the camera grid in place of the single video pane; *File → Camera Source* now
+  adds the source as a camera and enlarges it.
+- The Detections table has a **Camera** column.
+- AI components pre-loaded at startup are handed to the main window instead of being loaded a second time.
+
+### Not changed
+- Login, watchlist, settings, the existing DynamoDB tables, the web dashboard and the deployment scripts
+  work as before. No new Python dependencies.
+
 ## [2.0.0] - 2026-08-13
 
 ### 🚀 **Major Features Added**
