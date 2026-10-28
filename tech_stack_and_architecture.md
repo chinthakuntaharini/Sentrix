@@ -302,6 +302,7 @@ erDiagram
 | Module & Component | Primary Class / Interface | Execution Thread | Guarantees & Responsibilities |
 |---|---|---|---|
 | **`multicam.capture`** | `CameraStream` | Dedicated per-camera QThread / Thread | Connects to RTSP/USB video. Enforces a **zero-buffer policy** (drops obsolete frames). Auto-reconnects with exponential backoff on stream drop. |
+| **`multicam.camera_discovery`** | `detect_connected_cameras`, `CameraDetectDialog` | Worker / UI | Probes connected DirectShow/UVC devices (Iriun Webcam, USB cams) on the host system and maps them sequentially to multi-camera screen tiles. |
 | **`multicam.scheduler`** | `InferenceScheduler` | Inference Thread | Dynamically allocates AI compute. Schedules camera frames based on presence, activity, and hardware FPS headroom. |
 | **`detection.vehicle_detector`** | `VehicleDetector` | Inference Thread | Wraps YOLOv8n. Filters detections by vehicle classes (2: car, 3: motorcycle, 5: bus, 7: truck). Suppresses multi-class bounding box overlap. |
 | **`multicam.tracker`** | `ByteTracker` | Inference Thread | Camera-local tracking. Matches high and low-confidence detections via Kalman filter and IOU distance. Handles short-term occlusions. |

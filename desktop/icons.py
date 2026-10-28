@@ -66,6 +66,7 @@ _PATHS: Dict[str, str] = {
     "back": '<path d="M19 12H5M11 18l-6-6 6-6"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "trash": '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/>',
+    "refresh": '<path d="M21.5 2v6h-6M21.34 15.57a9 9 0 1 1-2.51-8.57L21.5 8"/>',
 }
 
 _cache: Dict[Tuple, QPixmap] = {}

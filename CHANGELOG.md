@@ -15,6 +15,9 @@ All notable changes to Sentrix will be documented in this file.
 - **Desktop: live progress** - a vehicle's row appears as soon as it is observed and shows *Scanning...*,
   *Extracting...*, *Verifying...* until its plate is published in the same row; a vehicle that leaves
   without a readable plate shows *Plate not visible*.
+- **Auto-detect connected cameras & screen assignment**: auto-probes connected video devices (Iriun Webcam,
+  USB webcams, integrated laptop cameras) using DirectShow on Windows to access multiple cameras simultaneously.
+  Added an Auto-Detect dialog (`CameraDetectDialog`), toolbar button, and sequential screen-tile assigner.
 
 ### Changed
 - **Website: every stored record is loaded** (the 300-record cap is gone; `SENTRIX_WEB_RECORD_LIMIT`
