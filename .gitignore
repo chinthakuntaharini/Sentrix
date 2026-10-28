@@ -72,8 +72,11 @@ Thumbs.db
 data/
 logs/
 backup/
-models/*.pt
-models/*.onnx
+*.pt
+*.onnx
+*.zip
+*.mp4
+test_report.txt
 temp/
 uploads/
 *.db

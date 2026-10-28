@@ -103,6 +103,9 @@ class VehicleDetector:
                     iou=0.45,
                     imgsz=480,
                     classes=list(self.VEHICLE_CLASSES.keys()),
+                    # One box per vehicle: per-class suppression lets the same vehicle come
+                    # back as both 'car' and 'truck', and each box becomes its own track.
+                    agnostic_nms=True,
                     device=self.device,
                     verbose=False
                 )

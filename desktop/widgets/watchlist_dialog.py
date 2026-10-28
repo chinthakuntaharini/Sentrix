@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QGroupBox
 )
 from PyQt6.QtCore import Qt
+from desktop import theme
 from PyQt6.QtGui import QFont
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ class WatchlistDialog(QDialog):
 
         self.table = QTableWidget()
         self.table.setColumnCount(4)
+        theme.style_table(self.table, row_height=34)
         self.table.setHorizontalHeaderLabels(["Plate", "Color", "Label", "Actions"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -86,11 +88,7 @@ class WatchlistDialog(QDialog):
         add_btn = QPushButton("Add Entry")
         add_btn.setDefault(True)
         add_btn.clicked.connect(self._on_add_clicked)
-        add_btn.setStyleSheet(
-            "QPushButton { background-color:#3498db; color:white; border:none; "
-            "border-radius:4px; padding:6px 16px; font-weight:bold; } "
-            "QPushButton:hover { background-color:#2980b9; }"
-        )
+        theme.set_variant(add_btn, "primary")
         clear_btn = QPushButton("Clear")
         clear_btn.clicked.connect(self._clear_form)
         btn_row.addStretch()
@@ -102,7 +100,7 @@ class WatchlistDialog(QDialog):
 
         #    Status label                                               
         self.status_label = QLabel("")
-        self.status_label.setStyleSheet("color:#e74c3c; padding:4px;")
+        theme.set_tone(self.status_label, "danger")
         layout.addWidget(self.status_label)
 
         #    Close button                                              
@@ -157,7 +155,7 @@ class WatchlistDialog(QDialog):
             self.db_manager.save_watchlist_entry(entry)
             self.load_entries()
             self._clear_form()
-            self.status_label.setStyleSheet("color:#27ae60; padding:4px;")
+            theme.set_tone(self.status_label, "success")
             self.status_label.setText(f"Entry '{label_clean}' added successfully.")
             logger.info(f"Watchlist entry added: {plate_clean}")
         except Exception as e:
@@ -169,7 +167,7 @@ class WatchlistDialog(QDialog):
         try:
             self.db_manager.delete_watchlist_entry(entry_id)
             self.load_entries()
-            self.status_label.setStyleSheet("color:#27ae60; padding:4px;")
+            theme.set_tone(self.status_label, "success")
             self.status_label.setText("Entry deleted.")
             logger.info(f"Watchlist entry deleted: {entry_id}")
         except Exception as e:
@@ -197,11 +195,7 @@ class WatchlistDialog(QDialog):
         # Delete button in Actions column
         entry_id = entry.get('entry_id', '')
         del_btn = QPushButton("Delete")
-        del_btn.setStyleSheet(
-            "QPushButton { background-color:#e74c3c; color:white; border:none; "
-            "border-radius:3px; padding:3px 10px; } "
-            "QPushButton:hover { background-color:#c0392b; }"
-        )
+        theme.set_variant(del_btn, "danger")
         del_btn.clicked.connect(lambda checked, eid=entry_id: self._on_delete_clicked(eid))
         self.table.setCellWidget(row, 3, del_btn)
 
@@ -229,5 +223,5 @@ class WatchlistDialog(QDialog):
         self.plate_input.setFocus()
 
     def _show_error(self, msg: str):
-        self.status_label.setStyleSheet("color:#e74c3c; padding:4px;")
+        theme.set_tone(self.status_label, "danger")
         self.status_label.setText(msg)

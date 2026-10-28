@@ -6,9 +6,10 @@ Shows real-time performance metrics for smooth operation monitoring.
 
 import logging
 from typing import Optional, Dict
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QWidget, QVBoxLayout, QLabel, QProgressBar, QSizePolicy
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QFont
+
+from desktop import icons, theme
 
 logger = logging.getLogger(__name__)
 
@@ -39,76 +40,102 @@ class PerformanceWidget(QWidget):
         self._setup_ui()
     
     def _setup_ui(self):
-        """Set up the performance monitoring UI."""
-        layout = QVBoxLayout()
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
-        self.setLayout(layout)
-        
-        # Title
-        title_label = QLabel("Performance Monitor")
-        title_label.setFont(QFont("Arial", 10, QFont.Weight.Bold))
-        title_label.setStyleSheet("color: #333; padding: 2px;")
-        layout.addWidget(title_label)
-        
-        # Video Performance Section
-        video_layout = self._create_section_layout("Video Feed")
-        layout.addLayout(video_layout)
-        
-        self.fps_label = QLabel("FPS: --")
-        self.fps_bar = QProgressBar()
-        self.fps_bar.setMaximum(60)
-        self.fps_bar.setMinimum(0)
-        self.fps_bar.setFixedHeight(15)
-        
-        video_layout.addWidget(self.fps_label)
-        video_layout.addWidget(self.fps_bar)
-        
-        # Detection Performance Section
-        detection_layout = self._create_section_layout("Detection Pipeline")
-        layout.addLayout(detection_layout)
-        
-        self.processing_label = QLabel("Processing: --")
-        self.processing_bar = QProgressBar()
-        self.processing_bar.setMaximum(100)  # 100ms target
-        self.processing_bar.setMinimum(0)
-        self.processing_bar.setFixedHeight(15)
-        
-        self.cache_label = QLabel("Cache: --")
-        
-        detection_layout.addWidget(self.processing_label)
-        detection_layout.addWidget(self.processing_bar)
-        detection_layout.addWidget(self.cache_label)
-        
-        # System Resources Section
-        system_layout = self._create_section_layout("System Resources")
-        layout.addLayout(system_layout)
-        
-        self.memory_label = QLabel("Memory: --")
-        self.queue_label = QLabel("Queue: --")
-        
-        system_layout.addWidget(self.memory_label)
-        system_layout.addWidget(self.queue_label)
-        
-        # Status indicators
-        self.status_label = QLabel("Status: Initializing...")
-        self.status_label.setStyleSheet("color: #666; font-size: 9px; padding: 2px;")
-        layout.addWidget(self.status_label)
-        
-        layout.addStretch()
-    
-    def _create_section_layout(self, title: str) -> QVBoxLayout:
-        """Create a section layout with title."""
-        section_layout = QVBoxLayout()
-        section_layout.setSpacing(2)
-        
-        section_title = QLabel(title)
-        section_title.setFont(QFont("Arial", 9, QFont.Weight.Bold))
-        section_title.setStyleSheet("color: #555; padding: 1px;")
-        section_layout.addWidget(section_title)
-        
-        return section_layout
-    
+        """One horizontal strip: icon, caption and value per metric, divided by hairlines."""
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self._strip = layout
+
+        self.fps_label, _ = self._add_metric("video", "Video Feed")
+        self.processing_label, _ = self._add_metric("gear", "Detection Pipeline")
+        self.cache_label, _ = self._add_metric("database", "Cache")
+        self.memory_label, self.memory_bar = self._add_metric("chip", "Memory Usage", meter_max=100)
+        self.queue_label, self.queue_bar = self._add_metric("queue", "Processing Queue", meter_max=1)
+
+        # Overall health: a state dot and the existing status summary
+        health = QWidget()
+        health.setMinimumWidth(130)
+        health.setMaximumWidth(230)
+        row = QHBoxLayout(health)
+        row.setContentsMargins(16, 0, 12, 0)
+        row.setSpacing(8)
+        self.status_dot = QFrame()
+        self.status_dot.setProperty("role", "dot")
+        self.status_dot.setProperty("tone", "muted")
+        self.status_dot.setFixedSize(8, 8)
+        row.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._status_tone = "muted"
+        self.status_label = QLabel("Starting")
+        self.status_label.setProperty("role", "caption")
+        self.status_label.setWordWrap(True)
+        self.status_label.setToolTip("Health of the video feed, detection pipeline and capture")
+        row.addWidget(self.status_label, 1)
+        self._add_block(health, stretch=1)
+
+    def _add_block(self, widget: QWidget, stretch: int = 1) -> None:
+        if self._strip.count():
+            divider = QFrame()
+            divider.setProperty("role", "vsep")
+            divider.setFixedHeight(46)
+            self._strip.addWidget(divider, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._strip.addWidget(widget, stretch)
+
+    def _add_metric(self, icon_name: str, caption: str, meter_max: int = 0):
+        """Icon beside caption-over-value; returns (value label, meter or None)."""
+        block = QWidget()
+        block.setMinimumWidth(96)
+        row = QHBoxLayout(block)
+        row.setContentsMargins(16, 0, 12, 0)
+        row.setSpacing(12)
+        glyph = QLabel()
+        glyph.setPixmap(icons.pixmap(icon_name, theme.TEXT_2, 22))
+        glyph.setFixedWidth(22)
+        row.addWidget(glyph, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._glyphs = getattr(self, "_glyphs", []) + [glyph]
+        column = QVBoxLayout()
+        column.setSpacing(3)
+        column.addStretch(1)
+        caption_label = QLabel(caption)
+        caption_label.setProperty("role", "caption")
+        value = QLabel("--")
+        value.setProperty("role", "value")
+        value.setMinimumWidth(40)
+        column.addWidget(caption_label)
+        column.addWidget(value)
+        meter = None
+        if meter_max:
+            meter = QProgressBar()
+            meter.setProperty("meter", True)
+            meter.setRange(0, meter_max)
+            meter.setValue(0)
+            meter.setTextVisible(False)
+            meter.setMaximumWidth(150)
+            column.addWidget(meter)
+        column.addStretch(1)
+        row.addLayout(column, 1)
+        self._add_block(block)
+        return value, meter
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # On narrow windows the icons go first, so captions and values keep their room
+        show = self.width() >= 900
+        for glyph in getattr(self, "_glyphs", []):
+            glyph.setVisible(show)
+
+    @staticmethod
+    def _set_level(meter: QProgressBar, level: str) -> None:
+        if meter.property("level") != level:
+            meter.setProperty("level", level)
+            meter.style().unpolish(meter)
+            meter.style().polish(meter)
+
+    @staticmethod
+    def _value_tone(label: QLabel, level: str) -> None:
+        """Colour a value only when its state warrants it (normal text when fine)."""
+        theme.set_tone(label, {"warn": "warning", "bad": "danger"}.get(level, ""))
+
     def connect_components(self, video_pane=None, detection_thread=None, capture_thread=None):
         """Connect to components for monitoring."""
         self.video_pane = video_pane
@@ -141,143 +168,124 @@ class PerformanceWidget(QWidget):
             if self.video_pane:
                 stats = getattr(self.video_pane, 'get_performance_stats', lambda: {})()
                 fps = stats.get('current_fps', 0)
-                
-                self.fps_label.setText(f"FPS: {fps:.1f}")
-                self.fps_bar.setValue(int(fps))
-                
-                # Color coding for FPS
-                if fps >= 25:
-                    color = "#4CAF50"  # Green
-                elif fps >= 15:
-                    color = "#FF9800"  # Orange
-                else:
-                    color = "#F44336"  # Red
-                
-                self.fps_bar.setStyleSheet(f"""
-                    QProgressBar::chunk {{ background-color: {color}; }}
-                    QProgressBar {{ border: 1px solid #ccc; border-radius: 3px; }}
-                """)
+
+                self.fps_label.setText(f"{fps:.1f} FPS")
+
+                # Same thresholds as before: 25+ good, 15+ acceptable, below that poor
+                # (only flagged while some camera is actually on the wall)
+                level = "good" if fps >= 25 else ("warn" if fps >= 15 else "bad")
+                self._value_tone(self.fps_label, level if stats.get('active_overlays', 1) else "")
             else:
-                self.fps_label.setText("FPS: No video")
-                self.fps_bar.setValue(0)
+                self.fps_label.setText("No video")
+                self._value_tone(self.fps_label, "")
         except Exception as e:
             logger.debug(f"Video metrics error: {e}")
-    
+
     def _update_detection_metrics(self):
         """Update detection pipeline performance metrics."""
         try:
             if self.detection_thread and hasattr(self.detection_thread, 'get_performance_stats'):
                 stats = self.detection_thread.get_performance_stats()
-                
+
                 # Processing time
                 avg_time = stats.get('avg_processing_time', 0) * 1000  # Convert to ms
-                self.processing_label.setText(f"Processing: {avg_time:.1f}ms")
-                self.processing_bar.setValue(int(min(avg_time, 100)))
-                
-                # Color coding for processing time
-                if avg_time <= 33:  # Good for 30fps
-                    color = "#4CAF50"  # Green
-                elif avg_time <= 66:  # Acceptable for 15fps
-                    color = "#FF9800"  # Orange
-                else:
-                    color = "#F44336"  # Red
-                
-                self.processing_bar.setStyleSheet(f"""
-                    QProgressBar::chunk {{ background-color: {color}; }}
-                    QProgressBar {{ border: 1px solid #ccc; border-radius: 3px; }}
-                """)
-                
+                self.processing_label.setText(f"{avg_time:.1f} ms")
+                self.processing_label.setToolTip("Processing time per detection pass")
+
+                # Same thresholds as before: 33 ms good (30 fps), 66 ms acceptable (15 fps)
+                self._value_tone(self.processing_label,
+                                 "good" if avg_time <= 33 else ("warn" if avg_time <= 66 else "bad"))
+
                 # Cache efficiency
                 cache_size = stats.get('cache_size', 0)
                 tracked_vehicles = stats.get('tracked_vehicles', 0)
-                self.cache_label.setText(f"Cache: {cache_size} OCR, {tracked_vehicles} vehicles")
-                
+                self.cache_label.setText(f"{cache_size} OCR, {tracked_vehicles} vehicles")
+                self.cache_label.setToolTip(f"{cache_size} cached OCR results, {tracked_vehicles} tracked vehicles")
+
             else:
-                self.processing_label.setText("Processing: No detection")
-                self.processing_bar.setValue(0)
-                self.cache_label.setText("Cache: --")
+                self.processing_label.setText("No detection")
+                self._value_tone(self.processing_label, "")
+                self.cache_label.setText("--")
         except Exception as e:
             logger.debug(f"Detection metrics error: {e}")
-    
+
     def _update_system_metrics(self):
         """Update system resource metrics."""
         try:
             # Memory usage (simplified)
             import psutil
             memory_percent = psutil.virtual_memory().percent
-            self.memory_label.setText(f"Memory: {memory_percent:.1f}%")
-            
+            self.memory_label.setText(f"{memory_percent:.1f}%")
+            self.memory_bar.setValue(int(round(memory_percent)))
+            self._set_level(self.memory_bar, "bad" if memory_percent >= 90 else "")
+
             # Queue status
-            if (self.detection_thread and 
+            if (self.detection_thread and
                 hasattr(self.detection_thread, '_frame_queue')):
                 queue_size = self.detection_thread._frame_queue.qsize()
                 queue_max = self.detection_thread._QUEUE_MAXSIZE
-                self.queue_label.setText(f"Queue: {queue_size}/{queue_max}")
+                self.queue_label.setText(f"{queue_size} / {queue_max}")
+                self.queue_bar.setRange(0, max(1, int(queue_max)))
+                self.queue_bar.setValue(min(int(queue_size), max(1, int(queue_max))))
             else:
-                self.queue_label.setText("Queue: --")
-                
+                self.queue_label.setText("--")
+                self.queue_bar.setValue(0)
+
         except ImportError:
             # psutil not available
-            self.memory_label.setText("Memory: N/A")
-            self.queue_label.setText("Queue: --")
+            self.memory_label.setText("N/A")
+            self.memory_bar.setValue(0)
+            self.queue_label.setText("--")
         except Exception as e:
             logger.debug(f"System metrics error: {e}")
     
     def _update_status(self):
         """Update overall status."""
+        if getattr(self, "_alert_active", False):
+            return                                   # an alert is on display; it clears itself
         try:
-            status_parts = []
-            
-            # Check video feed
+            parts = []
+            tone = "muted"
+
+            # Video feed: the same check as before (a warning at 10 FPS or less)
             if self.video_pane and hasattr(self.video_pane, '_current_fps'):
                 fps = getattr(self.video_pane, '_current_fps', 0)
                 if fps > 10:
-                    status_parts.append("Video:  ")
+                    parts.append("Video OK")
                 else:
-                    status_parts.append("Video: [WARN]")
+                    parts.append("Video below 10 FPS")
+                    tone = "warning"
             else:
-                status_parts.append("Video:  ")
-            
-            # Check detection
-            if (self.detection_thread and 
-                hasattr(self.detection_thread, '_is_running') and
-                self.detection_thread._is_running):
-                status_parts.append("Detection:  ")
-            else:
-                status_parts.append("Detection:  ")
-            
-            # Check capture
-            if (self.capture_thread and 
-                hasattr(self.capture_thread, '_is_running') and
-                self.capture_thread._is_running):
-                status_parts.append("Capture:  ")
-            else:
-                status_parts.append("Capture:  ")
-            
-            status_text = "Status: " + " | ".join(status_parts)
-            self.status_label.setText(status_text)
-            
+                parts.append("Video not connected")
+
+            detecting = bool(self.detection_thread and getattr(self.detection_thread, '_is_running', False))
+            parts.append("Detection running" if detecting else "Detection idle")
+            capturing = bool(self.capture_thread and getattr(self.capture_thread, '_is_running', False))
+            parts.append("Capture running" if capturing else "Capture idle")
+
+            self.status_label.setText("  \u00b7  ".join(parts))
+            theme.set_tone(self.status_label, tone)
+            theme.set_tone(self.status_dot, tone if tone != "muted" else ("success" if detecting else "muted"))
+
         except Exception as e:
-            self.status_label.setText("Status: Error")
+            self.status_label.setText("Status unavailable")
+            theme.set_tone(self.status_label, "danger")
+            theme.set_tone(self.status_dot, "danger")
             logger.debug(f"Status update error: {e}")
-    
+
     def show_performance_alert(self, message: str, alert_type: str = "warning"):
-        """Show a performance alert."""
-        color_map = {
-            "info": "#2196F3",
-            "warning": "#FF9800", 
-            "error": "#F44336",
-            "success": "#4CAF50"
-        }
-        
-        color = color_map.get(alert_type, "#FF9800")
-        
-        self.status_label.setText(f"[WARN]  {message}")
-        self.status_label.setStyleSheet(f"color: {color}; font-weight: bold; padding: 2px;")
-        
-        # Reset after 5 seconds
-        QTimer.singleShot(5000, lambda: self.status_label.setStyleSheet("color: #666; font-size: 9px; padding: 2px;"))
-    
+        """Show a performance alert for five seconds."""
+        tone = {"info": "accent", "warning": "warning", "error": "danger", "success": "success"}.get(alert_type, "warning")
+        self._alert_active = True
+        self.status_label.setText(message)
+        theme.set_tone(self.status_label, tone)
+        theme.set_tone(self.status_dot, tone if tone in ("success", "warning", "danger") else "muted")
+
+        def clear():
+            self._alert_active = False
+            self._update_status()
+        QTimer.singleShot(5000, clear)
+
     def get_performance_summary(self) -> Dict:
         """Get current performance summary with enhanced metrics."""
         summary = {
