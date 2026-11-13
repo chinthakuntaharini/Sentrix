@@ -51,7 +51,7 @@ def detection_display_values(detection: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "timestamp": timestamp_display,
         "progress": progress_label(detection),
-        "plate": detection.get('plate_number') or "",
+        "plate": detection.get('plate_number') or detection.get('plate_candidate') or "",
         "type": str(vehicle_type).capitalize(),
         "color": color.capitalize() if color else 'Unknown',
         "make_model": make_model,
@@ -238,7 +238,8 @@ class DataPane(QWidget):
             record = self._row_records.get(item.data(Qt.ItemDataRole.UserRole)) if item else None
             label = progress_label(record) if record else None
             plate_item = self.table.item(row, 1)
-            if label and plate_item is not None:
+            # Only animate dots if there is no plate number yet
+            if label and plate_item is not None and not (record and (record.get("plate_number") or record.get("plate_candidate"))):
                 plate_item.setText(self._progress_text(label))
 
     def remove_detection(self, detection_id: Optional[str]):
@@ -340,13 +341,15 @@ class DataPane(QWidget):
 
             # Plate number - or how far reading it has got
             plate_number = values["plate"]
-            if values["progress"]:
+            if values["progress"] and not plate_number:
                 plate_item = QTableWidgetItem(self._progress_text(values["progress"]))
                 plate_item.setFont(QFont(plate_item.font().family(), plate_item.font().pointSize(), QFont.Weight.Normal, True))
                 plate_item.setForeground(QColor(theme.ACCENT))
             elif plate_number:
                 plate_item = QTableWidgetItem(str(plate_number))
                 plate_item.setFont(theme.mono_font(bold=True))
+                if values["progress"]:
+                    plate_item.setForeground(QColor(theme.ACCENT))
             else:
                 plate_item = QTableWidgetItem(NO_PLATE_TEXT)
                 plate_item.setFont(QFont(plate_item.font().family(), plate_item.font().pointSize(), QFont.Weight.Normal, True))  # Italic

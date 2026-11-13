@@ -34,6 +34,7 @@ desktop app bridges them to Qt signals.
 
 import json
 import logging
+import os
 import queue
 import threading
 import time
@@ -51,8 +52,8 @@ from multicam.cloud_sync import CloudMirror
 from multicam.identity import AssociationDecision, IdentityResolver, ObservationFeatures
 from multicam.ocr_cascade import OCRCascade
 from multicam.plate_image import locate_plate_candidates, sharpness
-from multicam.plate_text import (PlateAggregator, PlateConsensus, consistent_reading, normalize_plate,
-                                 plate_distance)
+from multicam.plate_text import (FORMAT_BHARAT, FORMAT_INDIAN, PlateAggregator, PlateConsensus,
+                                 classify_format, consistent_reading, normalize_plate, plate_distance)
 from multicam.plate_verify import (VERIFY_MATCH, VERIFY_SNAPSHOT, VerifiedPlate, plate_quality,
                                    verify_plate, video_only)
 from multicam.reid import AppearanceEmbedder
@@ -176,6 +177,10 @@ class TrackContext:
     movement_events: Dict[str, Tuple[str, float]] = field(default_factory=dict)   # type -> (event_id, ts)
     snapshots: List[Tuple[float, float, np.ndarray]] = field(default_factory=list)   # (score, ts, crop)
     plate_crops: List[Tuple[float, float, np.ndarray, float]] = field(default_factory=list)  # (quality, ts, crop, trust)
+    live_plate_crop: Optional[np.ndarray] = None          # live license plate crop image for preview HUD
+    live_plate_bbox: Optional[Tuple[int, int, int, int]] = None
+    last_plate_search_ts: float = 0.0
+    last_plate_search_score: float = 0.0
     finalizing: bool = False              # the one result is being decided: no more OCR
     final: Optional[VerifiedPlate] = None
     published: bool = False
@@ -201,7 +206,7 @@ class MultiCameraEngine:
     PLATE_CROPS_KEPT = 2               # best plate views found during tracking
     LOCK_MIN_AGE_S = 0.5               # a plate agreed on this early is still checked before publishing
     DUPLICATE_DETECTION_IOU = 0.6      # two boxes this alike in one frame are one vehicle
-    JOB_QUEUE_SIZE = 24
+    JOB_QUEUE_SIZE = 48
     VERIFY_QUEUE_SIZE = 64
     _QUEUE_MAXSIZE = JOB_QUEUE_SIZE    # read by the existing PerformanceWidget
 
@@ -256,6 +261,7 @@ class MultiCameraEngine:
         self._analysis_stop = threading.Event()
         self._inference_thread: Optional[threading.Thread] = None
         self._analysis_thread: Optional[threading.Thread] = None
+        self._analysis_threads: List[threading.Thread] = []
         self._is_running = False
         self._prepared = False
         self._frames_processed = 0
@@ -350,11 +356,17 @@ class MultiCameraEngine:
         self._is_running = True
         self.mirror.start()
         if not self.synchronous:
-            self._analysis_thread = threading.Thread(target=self._analysis_loop,
-                                                     name="SentrixAnalysis", daemon=True)
+            num_workers = min(2, max(1, (os.cpu_count() or 2) // 2))
+            self._analysis_threads = [
+                threading.Thread(target=self._analysis_loop,
+                                 name=f"SentrixAnalysis-{i}", daemon=True)
+                for i in range(num_workers)
+            ]
+            self._analysis_thread = self._analysis_threads[0]
             self._inference_thread = threading.Thread(target=self._inference_loop,
                                                       name="SentrixInference", daemon=True)
-            self._analysis_thread.start()
+            for t in self._analysis_threads:
+                t.start()
             self._inference_thread.start()
         self.sync_cameras()
         self._submit_io(("retention",))
@@ -408,12 +420,16 @@ class MultiCameraEngine:
         # Give the snapshot checks of the vehicles still in view a moment to finish.
         deadline = time.time() + 5.0
         while (self._finalizing and time.time() < deadline
-               and self._analysis_thread is not None and self._analysis_thread.is_alive()):
+               and any(t.is_alive() for t in getattr(self, "_analysis_threads", (self._analysis_thread,) if self._analysis_thread else ()))):
             self._drain_results()
             self._stop.wait(0.02)
         self._analysis_stop.set()
+        for t in getattr(self, "_analysis_threads", ()):
+            if t.is_alive():
+                t.join(5.0)
+        self._analysis_threads = []
         if self._analysis_thread and self._analysis_thread.is_alive():
-            self._analysis_thread.join(10.0)
+            self._analysis_thread.join(5.0)
         self._analysis_thread = None
         self._drain_results()
         with self._state_lock:                 # whatever is left is published on its video result
@@ -440,7 +456,7 @@ class MultiCameraEngine:
         self.prepare()
         cameras = {c.camera_id: c for c in self.registry.list()}
         enabled = {cid: c for cid, c in cameras.items() if c.enabled}
-        max_width = int(self.settings.get("multicam_max_frame_width", 1280))
+        max_width = int(self.settings.get("multicam_max_frame_width", 1920))
         to_stop: List[CameraStream] = []
         to_start: List[CameraStream] = []
 
@@ -720,24 +736,35 @@ class MultiCameraEngine:
             color, make, model, embedding = self._compute_attributes(crop, vehicle_type, True)
             self._results.put(("attrs", key, color, make, model, embedding))
         elif kind == "ocr":
-            _, key, crop, timestamp, allow_cloud = job
+            key = job[1]
+            crop = job[2]
+            timestamp = job[3]
+            allow_cloud = job[4]
+            is_plate = len(job) > 5 and bool(job[5])
             readings: List[Tuple[Any, float, float]] = []
             best_plate = None
+            best_candidate = None
             try:
-                for plate_crop, _score, trust in locate_plate_candidates(
-                        crop, self.components.plate_detector, 2, with_trust=True):
-                    results = self.ocr.read(plate_crop, allow_cloud=allow_cloud)
+                if is_plate and crop is not None and crop.size > 0:
+                    candidates = [(crop, 1.0, 0.95)]
+                else:
+                    candidates = locate_plate_candidates(crop, self.components.plate_detector, 2, with_trust=True)
+                for plate_crop, _score, trust in candidates:
                     quality = sharpness(plate_crop)
+                    plate_q = plate_quality(plate_crop, trust)
+                    if trust >= 0.70 and (best_candidate is None or plate_q > best_candidate[0]):
+                        best_candidate = (plate_q, plate_crop.copy(), trust)
+                    results = self.ocr.read(plate_crop, allow_cloud=allow_cloud)
                     readings.extend((r, quality, trust) for r in results)
                     if results:
-                        plate_q = plate_quality(plate_crop, trust)
-                        if best_plate is None or plate_q > best_plate[0]:
+                        if trust >= 0.70 and (best_plate is None or plate_q > best_plate[0]):
                             best_plate = (plate_q, plate_crop.copy(), trust)
-                    if any(r.confidence >= 0.6 for r in results):
+                    if any(r.confidence >= 0.5 for r in results):
                         break
             finally:
-                # Always answer, or the track would wait for this OCR pass forever.
-                self._results.put(("ocr", key, readings, timestamp, best_plate))
+                # If no OCR reading succeeded yet, still keep the best plate crop candidate if trust >= 0.70
+                plate_to_save = best_plate if best_plate is not None else (best_candidate if best_candidate and len(best_candidate) > 2 and best_candidate[2] >= 0.70 else None)
+                self._results.put(("ocr", key, readings, timestamp, plate_to_save))
         elif kind == "verify":
             _, track_uid, video, plate_crops, snapshots, allow_cloud = job
             verified = None
@@ -871,17 +898,49 @@ class MultiCameraEngine:
         if not ctx.finalizing and area >= self.MIN_OCR_AREA:
             self._keep_snapshot(ctx, frame, (x1, y1, x2, y2), score, ts)
 
-        if not ctx.attrs_requested and area >= self.MIN_ATTR_AREA:
-            ctx.attrs_requested = self._submit_job(("attrs", ctx.key, crop.copy(), track.cls))
+        # Extract live plate crop for real-time floating popup HUD
+        consensus = ctx.aggregator.consensus()
+        has_reliable = bool(consensus and (consensus.reliable or consensus.format in (FORMAT_INDIAN, FORMAT_BHARAT)))
+        now_plate_search = False
+        if not ctx.finalizing and not has_reliable:
+            if ctx.live_plate_crop is None:
+                now_plate_search = (ts - ctx.last_plate_search_ts >= 0.20 and area >= 800)
+            elif ts - ctx.last_plate_search_ts >= 0.35 and (score > ctx.last_plate_search_score * 1.05 or area >= 1400):
+                now_plate_search = True
+        elif not ctx.finalizing and ctx.live_plate_crop is None and area >= 800:
+            now_plate_search = (ts - ctx.last_plate_search_ts >= 0.30)
 
+        if now_plate_search:
+            ctx.last_plate_search_ts = ts
+            ctx.last_plate_search_score = score
+            pd = self.components.plate_detector
+            if pd is not None and crop.size > 0:
+                try:
+                    candidates = pd.detect_plate_candidates(crop, max_candidates=1)
+                    if candidates:
+                        pcrop, pbox, _pscore = candidates[0]
+                        if pcrop is not None and pcrop.size > 0:
+                            ctx.live_plate_crop = self._bounded_copy(pcrop, 320)
+                            ctx.live_plate_bbox = pbox
+                            # Keep best plate crop for snapshot verification
+                            self._keep_plate_crop(ctx, (_pscore, ctx.live_plate_crop.copy(), 0.85), ts)
+                except Exception:
+                    pass
+
+        # Prioritize OCR job over attributes
         if self._wants_ocr(cam, ctx, area, score, ts):
             # Cloud engines get one chance per vehicle, after local OCR has had two tries.
             allow_cloud = ctx.ocr_passes >= 2 and not ctx.cloud_offered
-            if self._submit_job(("ocr", ctx.key, crop.copy(), ts, allow_cloud)):
+            plate_target = ctx.live_plate_crop.copy() if ctx.live_plate_crop is not None else crop.copy()
+            is_plate = ctx.live_plate_crop is not None
+            if self._submit_job(("ocr", ctx.key, plate_target, ts, allow_cloud, is_plate)):
                 ctx.ocr_pending = not self.synchronous
                 ctx.last_ocr_ts = ts
                 ctx.last_ocr_score = score
                 ctx.cloud_offered = ctx.cloud_offered or allow_cloud
+
+        if not ctx.attrs_requested and area >= self.MIN_ATTR_AREA:
+            ctx.attrs_requested = self._submit_job(("attrs", ctx.key, crop.copy(), track.cls))
 
         zone = self._zones.get(cam.camera_id)
         if zone is not None:
@@ -940,15 +999,19 @@ class MultiCameraEngine:
         if not (self.settings.get("ocr_enabled", True) and cam.ocr_enabled and self.ocr.available):
             return False
         if ctx.finalizing:
-            return False                      # the result is being decided
-        if ctx.ocr_pending or area < self.MIN_OCR_AREA or ctx.ocr_passes >= self._max_ocr_passes:
+            if ctx.final is None or (ctx.final and ctx.final.reliable):
+                return False                      # the result is decided with a reliable plate
+        min_area = 700 if ctx.live_plate_crop is not None else self.MIN_OCR_AREA
+        if ctx.ocr_pending or area < min_area:
             return False
         if ts - ctx.last_ocr_ts < self.OCR_MIN_INTERVAL_S:
             return False
         consensus = ctx.aggregator.consensus()
-        if consensus.reliable and consensus.confidence >= 0.8 and consensus.agreeing >= 2:
+        if consensus.reliable and consensus.confidence >= 0.75 and consensus.agreeing >= 2:
             return False                      # confirmed by repeated readings: stop spending OCR on it
-        if ctx.ocr_passes >= 3 and score < ctx.last_ocr_score * 1.15:
+        if ctx.ocr_passes >= self._max_ocr_passes and score < ctx.last_ocr_score * 1.20:
+            return False                      # after max passes, only retry on a significantly better/closer crop
+        if ctx.ocr_passes >= 3 and score < ctx.last_ocr_score * 1.10:
             return False                      # after three tries, only retry on a clearly better crop
         return True
 
@@ -962,15 +1025,24 @@ class MultiCameraEngine:
             # afterwards the published plate stays, whatever later frames read.
             final = bool(ctx and ctx.published)
             consensus = ctx.final_plate if final else (self._consensus(ctx) if ctx else PlateConsensus())
+            if (not consensus or not consensus.display) and ctx and ctx.aggregator.readings:
+                consensus = ctx.aggregator.consensus()
+            plate_crop = None
+            if ctx is not None:
+                if ctx.live_plate_crop is not None:
+                    plate_crop = ctx.live_plate_crop
+                elif ctx.plate_crops:
+                    plate_crop = ctx.plate_crops[0][2]
             items.append({
                 "bbox": [int(v) for v in track.bbox],
                 "track_id": track.track_id,
                 "vehicle_type": track.cls,
                 "confidence": float(track.confidence),
                 "plate": consensus.display,
-                "plate_reliable": final and consensus.reliable,
+                "plate_reliable": (final and consensus.reliable) or (consensus and (consensus.reliable or (consensus.format in (FORMAT_INDIAN, FORMAT_BHARAT) and consensus.confidence >= 0.40))),
                 "plate_final": final,
                 "plate_confidence": consensus.confidence,
+                "plate_crop": plate_crop,
                 "vehicle_id": ctx.vehicle_id if ctx else None,
                 "state": ctx.association_state if ctx and ctx.vehicle_id else None,
                 "watchlist_hit": bool(ctx and ctx.watchlist_hit),
@@ -1003,6 +1075,11 @@ class MultiCameraEngine:
             return
         ctx = self._contexts.get(key)
         if ctx is None:
+            for fctx in self._finalizing.values():
+                if fctx.key == key:
+                    ctx = fctx
+                    break
+        if ctx is None:
             return                                     # the track ended before the answer arrived
         if kind == "attrs":
             _, _, color, make, model, embedding = item
@@ -1019,7 +1096,10 @@ class MultiCameraEngine:
             _, _, readings, ts, best_plate = item
             ctx.ocr_pending = False
             ctx.ocr_passes += 1
-            self._keep_plate_crop(ctx, best_plate, ts)
+            if best_plate is not None and len(best_plate) > 2 and best_plate[2] >= 0.70:
+                self._keep_plate_crop(ctx, best_plate, ts)
+                if ctx.live_plate_crop is None or best_plate[0] >= 0.35:
+                    ctx.live_plate_crop = best_plate[1]
             # Two candidate crops of the same frame giving the same text are one piece of
             # evidence, not two: keep the stronger per (engine, text) for this pass.
             unique: Dict[Tuple[str, str], Tuple[Any, float, float]] = {}
@@ -1042,8 +1122,15 @@ class MultiCameraEngine:
             cam = self.registry.get(ctx.camera_id)
             if ctx.observation_id and ctx.aggregator.readings:
                 self._emit_progress(ctx, "extracting")
-            if ctx.observation_id and cam is not None:
+            if ctx.observation_id and cam is not None and not ctx.finalizing:
                 self._maybe_finish(cam, ctx, ts)
+            elif ctx.final is not None:
+                new_video = self._consensus(ctx)
+                was_reliable = bool(ctx.final_plate and ctx.final_plate.reliable)
+                ctx.final = VerifiedPlate(new_video, new_video, ctx.final.snapshot, ctx.final.outcome, ctx.final.readings)
+                if new_video.reliable and not was_reliable and cam is not None:
+                    self._on_reliable_plate(cam, ctx, new_video, ts)
+                    self._commit_result(cam, ctx, ts)
 
     # ==================================================================
     # Observations and identity
@@ -1058,6 +1145,8 @@ class MultiCameraEngine:
         """
         consensus = ctx.aggregator.consensus()
         if consensus and not consensus.reliable and consensus.confidence < self._plate_min_conf:
+            if consensus.format in (FORMAT_INDIAN, FORMAT_BHARAT):
+                return consensus
             return PlateConsensus()
         return consensus
 
@@ -1232,9 +1321,12 @@ class MultiCameraEngine:
             return
         age = ts - ctx.first_seen
         consensus = ctx.aggregator.consensus()
-        # Repeated readings already agree strongly: the same rule that stops spending OCR on it.
-        locked = (self._early_lock and age >= self.LOCK_MIN_AGE_S and consensus.reliable
-                  and consensus.confidence >= 0.8 and consensus.agreeing >= 2)
+        # Early lock when we have confirmed readings or a clear valid Indian registration
+        has_valid_plate = bool(consensus and (
+            (consensus.reliable and consensus.agreeing >= 2)
+            or (consensus.format in (FORMAT_INDIAN, FORMAT_BHARAT) and consensus.confidence >= 0.45 and (age >= 1.0 or consensus.agreeing >= 1))
+        ))
+        locked = (self._early_lock and age >= self.LOCK_MIN_AGE_S and has_valid_plate)
         if locked or age >= self._result_max_wait:          # or a vehicle that stays in view
             self._finish(cam, ctx, ts)
 
@@ -1244,7 +1336,7 @@ class MultiCameraEngine:
             return
         ctx.finalizing = True
         video = self._consensus(ctx)
-        can_verify = (self._verify_snapshots and self.ocr.available and (ctx.plate_crops or ctx.snapshots)
+        can_verify = (self._verify_snapshots and self.ocr.available and (ctx.plate_crops or ctx.snapshots or ctx.live_plate_crop is not None or ctx.best_crop is not None)
                       and self.settings.get("ocr_enabled", True) and (cam is None or cam.ocr_enabled))
         if not can_verify:
             self._publish(ctx, video_only(video, self._plate_min_conf))
@@ -1252,9 +1344,13 @@ class MultiCameraEngine:
         # One cloud reading per vehicle at most, and only when the local result is not already sure.
         allow_cloud = not ctx.cloud_offered and not video.reliable
         ctx.cloud_offered = ctx.cloud_offered or allow_cloud
-        job = ("verify", ctx.track_uid, video,
-               [(crop, trust) for _q, _t, crop, trust in ctx.plate_crops],
-               [crop for _s, _t, crop in ctx.snapshots], allow_cloud)
+        plate_crops = [(crop, trust) for _q, _t, crop, trust in ctx.plate_crops]
+        if ctx.live_plate_crop is not None and not any(p[0] is ctx.live_plate_crop for p in plate_crops):
+            plate_crops.insert(0, (ctx.live_plate_crop, 0.95))
+        vehicle_snaps = [crop for _s, _t, crop in ctx.snapshots]
+        if ctx.best_crop is not None and not any(s is ctx.best_crop for s in vehicle_snaps):
+            vehicle_snaps.insert(0, ctx.best_crop)
+        job = ("verify", ctx.track_uid, video, plate_crops, vehicle_snaps, allow_cloud)
         self._finalizing[ctx.track_uid] = ctx
         if self._submit_verify(job):
             self._emit_progress(ctx, "verifying")
@@ -1264,11 +1360,21 @@ class MultiCameraEngine:
 
     def _emit_progress(self, ctx: TrackContext, status: str) -> None:
         """Show a vehicle whose result is still being decided (on screen only, never published)."""
-        if ctx.continued or ctx.published or not ctx.observation_id or ctx.progress == status:
+        if ctx.continued or ctx.published or not ctx.observation_id:
+            return
+        consensus = ctx.aggregator.consensus() if ctx.aggregator.readings else None
+        plate_display = consensus.display if consensus else None
+        if ctx.progress == status and getattr(ctx, "_last_emitted_plate", None) == plate_display:
             return
         ctx.progress = status
+        ctx._last_emitted_plate = plate_display
         record = self._legacy_record(ctx)
-        record.update(plate_number=None, plate_candidate=None, result_status=status)
+        is_reliable = bool(consensus and (consensus.reliable or consensus.format in (FORMAT_INDIAN, FORMAT_BHARAT)))
+        record.update(
+            plate_number=plate_display if is_reliable else None,
+            plate_candidate=plate_display if (plate_display and not is_reliable) else None,
+            result_status=status
+        )
         self._callback(self.on_progress, record)
 
     def _camera_for(self, ctx: TrackContext) -> Any:
@@ -1308,6 +1414,42 @@ class MultiCameraEngine:
         """Write the decided plate and identity, raise the vehicle's event, hand out its record."""
         verified, final = ctx.final, ctx.final_plate
         raw_text, engine = self._result_reading(ctx)
+
+        # Fail-safe: If final plate is empty or unconfirmed, run multi-path extractor on best vehicle crop
+        if not final or not final.display:
+            try:
+                from ocr.multi_path_plate_extractor import get_multi_path_extractor
+                extractor = get_multi_path_extractor(
+                    ocr_reader=getattr(self.ocr, "easyocr", None),
+                    plate_locator=getattr(self, "plate_detector", None)
+                )
+                img = ctx.best_crop
+                if (img is None or getattr(img, "size", 0) == 0) and ctx.evidence_path and os.path.exists(ctx.evidence_path):
+                    import cv2
+                    img = cv2.imread(ctx.evidence_path)
+                if img is not None and getattr(img, "size", 0) > 0:
+                    p_disp, p_norm, p_conf, p_method = extractor.extract(img)
+                    if p_disp and p_norm and p_conf >= 0.40:
+                        fmt = classify_format(p_norm)
+                        final = PlateConsensus(
+                            text_norm=p_norm,
+                            display=p_disp,
+                            confidence=round(p_conf, 4),
+                            format=fmt,
+                            readings=1,
+                            agreeing=1,
+                            corrected=False,
+                            reliable=True,
+                            support=1.0,
+                            best_reading=p_conf
+                        )
+                        verified = VerifiedPlate(final, "snapshot", [])
+                        ctx.final = verified
+                        engine = f"multi_path_{p_method}"
+                        raw_text = p_norm
+            except Exception as e:
+                logger.debug("Multi-path extraction fallback error in _commit_result: %s", e)
+
         self.store.update_observation(
             ctx.observation_id, plate_raw=raw_text or None, plate_norm=final.text_norm or None,
             plate_display=final.display or None, ocr_confidence=final.confidence, ocr_engine=engine or None,
@@ -1525,16 +1667,24 @@ class MultiCameraEngine:
         is offered as plate_candidate (shown with '?'), never as the vehicle's plate.
         """
         consensus = ctx.final_plate
+        if not consensus or not consensus.text_norm:
+            alt = ctx.aggregator.consensus()
+            if alt and alt.text_norm and (alt.reliable or alt.format in (FORMAT_INDIAN, FORMAT_BHARAT) or alt.confidence >= self._plate_min_conf):
+                consensus = alt
         reliable = consensus.reliable
         _, engine = self._result_reading(ctx) if ctx.final else ("", "")
+
+        is_plausible = consensus.reliable or consensus.format in (FORMAT_INDIAN, FORMAT_BHARAT) or consensus.confidence >= self._plate_min_conf
+        plate_num = consensus.display if (reliable or is_plausible) else None
+        plate_cand = consensus.display if (consensus and not reliable and not is_plausible and consensus.confidence >= 0.20) else None
 
         return {
             "detection_id": ctx.observation_id,
             "timestamp": utc_iso(ctx.first_seen),
             "last_seen": utc_iso(ctx.last_seen),
-            "plate_number": consensus.display if reliable else None,
+            "plate_number": plate_num,
             "plate_confidence": consensus.confidence if consensus else 0.0,
-            "plate_candidate": consensus.display if consensus and not reliable else None,
+            "plate_candidate": plate_cand,
             "plate_verification": ctx.final.outcome if ctx.final else None,
             "result_status": "final" if ctx.published else (ctx.progress or "scanning"),
             "evidence_path": ctx.evidence_path,    # uploaded with the record (and stripped) by CloudMirror

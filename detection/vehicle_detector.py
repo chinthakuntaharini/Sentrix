@@ -33,6 +33,12 @@ class VehicleDetector:
         """
         self.confidence_threshold = confidence_threshold
         self.device = self._get_device(device)
+        if self.device == 'cpu':
+            try:
+                num_threads = min(4, max(1, (os.cpu_count() or 4) // 2))
+                torch.set_num_threads(num_threads)
+            except Exception:
+                pass
         self.model = self._load_model(model_path)
         
         print(f"Vehicle detector initialized on {self.device}")

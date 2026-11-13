@@ -215,7 +215,7 @@ class OCRReader:
         # Cap max dimensions to prevent memory and CPU thrashing
         new_h = min(120, max(36, int(h * scale)))
         new_w = min(360, max(120, int(w * scale)))
-        resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+        resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_CUBIC)
 
         gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY) if len(resized.shape) == 3 else resized.copy()
 

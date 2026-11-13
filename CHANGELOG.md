@@ -2,9 +2,58 @@
 
 All notable changes to Sentrix will be documented in this file.
 
-## [Unreleased] - One plate per vehicle, snapshot-verified
+## [2.1.0] - 2026-11-13 - Real-Time Plate Extraction, Live Reticle HUD & Speed Enforcement
 
 ### Added
+- **Live Reticle HUD & Dynamic Plate Popup**:
+  - Surveillance-grade neon green reticle corners on detected vehicles with smooth 30 FPS rendering on the live video feed.
+  - Floating high-contrast license plate crop popup box directly tracking above/below the detected vehicle with zero latency.
+  - Real-time plate status text badge positioned adjacent to the popup crop (vibrant green for reliable plates, crisp white for candidates).
+- **Real-Time Multi-Variant OCR Extraction**:
+  - Added multi-variant reading pipeline inside `OCRCascade.read()` testing unwarped crop, perspective rectification, and padded enhanced crop (`pad_plate(enhance_plate(...))`).
+  - Edge and border artifacts no longer degrade OCR accuracy; multiple complementary readings are voted on simultaneously by `PlateAggregator`.
+  - Direct plate crop prioritization: when a vehicle license plate is cropped, OCR immediately processes the crop directly instead of full-frame passes.
+- **Advanced CMVR Indian License Plate Engine**:
+  - Boundary noise and screw/rivet artifact trimming: automatically strips extraneous border digits and punctuation from 11-character readings (e.g. `MP04ED60661` $\to$ `MP04ED6066`, `1TG01Z0010` $\to$ `TG01Z0010`, `AP22AQ34683` $\to$ `AP22AQ3468`).
+  - Two-line inverted registration resolution (e.g. `AQ3468AP22` $\to$ `AP22AQ3468`).
+  - Layout-constrained confusable disambiguation ($O \leftrightarrow 0$, $I \leftrightarrow 1$, $Z \leftrightarrow 2$, $S \leftrightarrow 5$, $B \leftrightarrow 8$) based on CMVR format rules.
+  - Fast early-lock snapshot verification: valid Indian registrations with confidence $\ge 0.45$ trigger verification after $\sim 1.0$\,s rather than waiting for 10-second timeouts.
+- **Site Map & Speed Enforcement System**:
+  - Interactive site plan editor in desktop application (`desktop/widgets/site_map_window.py`, `multicam/site_map.py`) accessible via header or Ctrl+M.
+  - Place camera checkpoints, draw road paths with real-world distance metrics, and configure average speed limits.
+  - Automatic speed alarm triggers (audio chime, banner, tray notification, and *SPEED ALARM* in Events feed) whenever a vehicle traverses between cameras faster than permitted.
+  - Journey replay visualizing trips and speed on each road segment.
+  - Companion web dashboard map interface (`/api/map/...`, `web/static/js/sitemap.js`).
+- **Auto-Camera Discovery & Sequential Screen Assignment**:
+  - Automated DirectShow hardware probing on Windows for multi-device detection without blocking or crashing.
+  - Discovers Iriun Webcam, USB webcams, integrated cameras, and RTSP streams.
+  - Auto-assign sequential screens across 2×2, 4×4, 6×6 monitoring grids.
+- **Live Progress & Zero UI Freezing**:
+  - Backgrounded multi-thread inference and OCR cascade preventing any Qt GUI thread blocking.
+  - Detections table and detail panel immediately surface plate candidates in bold accent color without getting stuck on *Scanning...*.
+
+### Fixed
+- Fixed missing `FORMAT_INVALID` import in `multicam/ocr_cascade.py` that caused silent exceptions during EasyOCR confidence evaluation on plate crops.
+- Fixed badge clipping bug in `desktop/widgets/camera_grid.py` where plate text badges were suppressed when the crop popup was drawn below the vehicle bounding box.
+- Fixed `DataPane` table display where `values["progress"]` masked valid plate candidates with animated progress text.
+
+## [2.0.0] - One plate per vehicle, snapshot-verified
+
+### Added
+- **Site Map with speed alarms (desktop)**: *Site Map* in the header (Ctrl+M, or Tools > Site Map). Upload a
+  picture or screenshot of the site plan, click to place camera points with custom names (Gate, Hostel,
+  Sports, ...) and give each a camera - one already set up, a new one from a stream URL, or one found by
+  auto-detect. Connect the points with paths (click a point, the bends of the road, the other point) and
+  enter the distance. A vehicle seen at two points faster than the speed limit allows
+  (time < distance / limit; 1 km at the default 20 km/h needs 3 minutes) raises a speed alarm for its
+  plate: banner, three beeps, tray notice and a *SPEED ALARM* entry in Events. The limit is set in the map
+  window or under Settings > Multi-Camera. Tabs list the alarms (acknowledge, replay), the sightings
+  *by location* (date, time, plate, place), the vehicles seen, the points and the paths; *Journey replay*
+  animates a vehicle's trips along the drawn paths with its speed on each stretch. *Sample vehicles* tries
+  the map out with made-up traffic. Stored in `~/.Sentrix/site_map.json` (`multicam/site_map.py`).
+- **Website: Site Map page** (read-only): the same map, speed alarms, history by location and journey replay
+  (`/api/map/...`, `web/map_api.py`); new speed alarms are announced on every page. The map, its cameras,
+  paths and the speed limit can only be changed in the desktop app.
 - **Vehicle snapshots on the website**: the desktop app uploads each published vehicle's snapshot to a
   private, encrypted S3 bucket (created on first use; `aws_s3_bucket`, `cloud_snapshots_enabled`) and the
   record points to it. Clicking a thumbnail opens the snapshot beside the vehicle's details (plate, state,

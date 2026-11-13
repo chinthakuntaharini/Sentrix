@@ -54,9 +54,10 @@ def prepare_lambda_package() -> Path:
         "--quiet"
     ])
 
-    print("    Copying web application, static assets, and database modules...")
+    print("    Copying web application, static assets, database, and multicam modules...")
     shutil.copytree(ROOT_DIR / "web", BUILD_DIR / "web", dirs_exist_ok=True)
     shutil.copytree(ROOT_DIR / "database", BUILD_DIR / "database", dirs_exist_ok=True)
+    shutil.copytree(ROOT_DIR / "multicam", BUILD_DIR / "multicam", dirs_exist_ok=True)
 
     (BUILD_DIR / "desktop").mkdir(exist_ok=True)
     (BUILD_DIR / "desktop" / "auth").mkdir(exist_ok=True)
@@ -83,10 +84,78 @@ def prepare_lambda_package() -> Path:
     return ZIP_PATH
 
 
-def ensure_iam_role(iam_client) -> str:
+INLINE_POLICY_NAME = "SentrixDataAccess"
+# Granted by earlier versions of this script; they allow every table and bucket in the account.
+BROAD_POLICIES = [
+    "arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess",
+    "arn:aws:iam::aws:policy/AmazonS3FullAccess",
+]
+
+
+def scoped_data_policy(account_id: str) -> dict:
+    """Read/write access to the Sentrix tables and evidence bucket only.
+
+    Mirrors aws/iam/sentrix-lambda-role-policy.json, but uses the table and bucket
+    names from the local settings. Logging comes from AWSLambdaBasicExecutionRole.
+    """
+    from desktop.settings import load_settings
+    settings = load_settings()
+
+    table_keys = ["aws_dynamodb_detections_table", "aws_dynamodb_watchlist_table",
+                  "aws_dynamodb_alerts_table", "aws_dynamodb_vehicles_table",
+                  "aws_dynamodb_observations_table", "aws_dynamodb_events_table"]
+    tables = sorted({str(settings.get(k, "")).strip() for k in table_keys} - {""})
+    table_arns = []
+    for name in tables:
+        arn = f"arn:aws:dynamodb:{REGION}:{account_id}:table/{name}"
+        table_arns += [arn, f"{arn}/index/*"]
+    bucket = str(settings.get("aws_s3_bucket", "") or "sentrix-vehicle-captures").strip()
+
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "SentrixTablesReadWrite",
+                "Effect": "Allow",
+                "Action": [
+                    "dynamodb:DescribeTable", "dynamodb:GetItem", "dynamodb:BatchGetItem",
+                    "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem",
+                    "dynamodb:BatchWriteItem", "dynamodb:Query", "dynamodb:Scan"
+                ],
+                "Resource": table_arns
+            },
+            {"Sid": "SentrixListTables", "Effect": "Allow",
+             "Action": "dynamodb:ListTables", "Resource": "*"},
+            {"Sid": "SentrixEvidenceBucket", "Effect": "Allow",
+             "Action": "s3:ListBucket", "Resource": f"arn:aws:s3:::{bucket}"},
+            {"Sid": "SentrixEvidenceObjects", "Effect": "Allow",
+             "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+             "Resource": f"arn:aws:s3:::{bucket}/*"}
+        ]
+    }
+
+
+def apply_role_policies(iam_client, account_id: str) -> None:
+    """Give the role the scoped data policy and remove the account-wide ones."""
+    iam_client.attach_role_policy(
+        RoleName=ROLE_NAME,
+        PolicyArn="arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole")
+    iam_client.put_role_policy(RoleName=ROLE_NAME, PolicyName=INLINE_POLICY_NAME,
+                               PolicyDocument=json.dumps(scoped_data_policy(account_id)))
+    print(f"    [OK] Applied inline policy: {INLINE_POLICY_NAME} (Sentrix tables and bucket only)")
+    for arn in BROAD_POLICIES:
+        try:
+            iam_client.detach_role_policy(RoleName=ROLE_NAME, PolicyArn=arn)
+            print(f"    [OK] Detached account-wide policy: {arn.split('/')[-1]}")
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "NoSuchEntity":
+                raise
+
+
+def ensure_iam_role(iam_client, account_id: str) -> str:
     """Create or get IAM role for Lambda execution with DynamoDB and S3 access."""
     print("[2/4] Configuring IAM execution role...")
-    
+
     trust_policy = {
         "Version": "2012-10-17",
         "Statement": [
@@ -106,15 +175,7 @@ def ensure_iam_role(iam_client) -> str:
         )
         role_arn = role_resp["Role"]["Arn"]
         print(f"    [OK] Created IAM Role: {ROLE_NAME}")
-        
-        policies = [
-            "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
-            "arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess",
-            "arn:aws:iam::aws:policy/AmazonS3FullAccess"
-        ]
-        for p in policies:
-            iam_client.attach_role_policy(RoleName=ROLE_NAME, PolicyArn=p)
-            print(f"    [OK] Attached policy: {p.split('/')[-1]}")
+        apply_role_policies(iam_client, account_id)
 
         print("    Waiting 8 seconds for IAM role replication...")
         time.sleep(8)
@@ -124,6 +185,8 @@ def ensure_iam_role(iam_client) -> str:
             role_resp = iam_client.get_role(RoleName=ROLE_NAME)
             role_arn = role_resp["Role"]["Arn"]
             print(f"    [OK] Using existing IAM Role: {ROLE_NAME}")
+            # Also moves roles made by earlier versions off the account-wide policies.
+            apply_role_policies(iam_client, account_id)
         else:
             raise
 
@@ -262,7 +325,7 @@ def main():
     zip_path = prepare_lambda_package()
 
     # 2. IAM Role
-    role_arn = ensure_iam_role(iam)
+    role_arn = ensure_iam_role(iam, caller_account)
 
     # 3. Deploy Function
     deploy_lambda_function(lambda_client, role_arn, zip_path)

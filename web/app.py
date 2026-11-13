@@ -42,7 +42,8 @@ from database.dynamodb_manager import DynamoDBManager
 from web.security import AccessPolicy, SCOPE_READ, SCOPE_WRITE
 from web.camera_gateway import CameraGateway
 from web.local_history import LocalHistory
-from web import dashboard_api
+from multicam.site_map import SiteMapStore
+from web import dashboard_api, map_api
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("sentrix.web")
@@ -89,6 +90,8 @@ app.config.update(
 # Cameras and local history of the monitoring computer (both report "unavailable" in the cloud)
 cameras = CameraGateway(DATA_DIR)
 local_history = LocalHistory(DATA_DIR)
+# Site map with camera points, paths and the speed limit (see multicam/site_map.py)
+site_map = SiteMapStore(DATA_DIR)
 
 # =====================================================================
 # State Detection Reference Data (Indian & Standard RTO Codes)
@@ -759,6 +762,7 @@ PRECACHE_FILES = [
     "js/core.js",
     "js/analytics.js",
     "js/cameras.js",
+    "js/sitemap.js",
     "js/app.js",
     "icons/icon-192.png",
     "icons/icon-512.png",
@@ -1043,6 +1047,8 @@ def health_check():
 
 # Overview, records, history, cameras, session and system endpoints
 dashboard_api.register(app, sys.modules[__name__])
+# Site map, camera points, paths, journeys and speed alarms
+map_api.register(app, sys.modules[__name__])
 
 
 if __name__ == "__main__":

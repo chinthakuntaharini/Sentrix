@@ -12,6 +12,7 @@ History tab uses. Nothing is captured or stored here.
 """
 
 import logging
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt6.QtCore import QSize, Qt
@@ -202,18 +203,70 @@ class DetectionDetailPanel(QFrame):
             self._show_message("Select a detection\nfrom the list to view preview")
             return
 
+        observation = self._observation(record)
         values = detection_display_values(record)
+
+        # 1. Check if history database observation already has the settled plate
+        if (not values.get("plate") or values.get("plate") in ("No plate", "Plate not visible")) and observation:
+            if observation.get("plate_display"):
+                values["plate"] = observation["plate_display"]
+                record["plate_number"] = observation["plate_display"]
+                record["plate_confidence"] = observation.get("ocr_confidence", 0.0)
+                record["ocr_method"] = observation.get("ocr_engine", "")
+
+        # 2. On-Demand Fallback Recovery:
+        # If record and DB currently have no plate, but we have an evidence snapshot,
+        # extract the plate immediately so the user NEVER sees "No plate" when one is present.
+        if (not values.get("plate") or values.get("plate") in ("No plate", "Plate not visible")) and observation:
+            evidence_id = observation.get("evidence_id")
+            evidence_path = None
+            if self.store and evidence_id:
+                try:
+                    ev_row = self.store.get_evidence(evidence_id)
+                    if ev_row and ev_row.get("path") and os.path.exists(ev_row["path"]):
+                        evidence_path = ev_row["path"]
+                except Exception:
+                    pass
+            if not evidence_path and record.get("evidence_path") and os.path.exists(record["evidence_path"]):
+                evidence_path = record["evidence_path"]
+
+            if evidence_path and os.path.exists(evidence_path):
+                try:
+                    import cv2
+                    from ocr.multi_path_plate_extractor import get_multi_path_extractor
+                    img = cv2.imread(evidence_path)
+                    if img is not None and getattr(img, "size", 0) > 0:
+                        extractor = get_multi_path_extractor()
+                        p_disp, p_norm, p_conf, p_method = extractor.extract(img)
+                        if p_disp and p_norm and p_conf >= 0.40:
+                            values["plate"] = p_disp
+                            record["plate_number"] = p_disp
+                            record["plate_confidence"] = p_conf
+                            record["ocr_method"] = f"multi_path_{p_method}"
+                            if self.store:
+                                self.store.update_observation(
+                                    observation["observation_id"],
+                                    plate_raw=p_norm,
+                                    plate_norm=p_norm,
+                                    plate_display=p_disp,
+                                    ocr_confidence=p_conf,
+                                    ocr_engine=f"multi_path_{p_method}",
+                                    plate_reliable=1,
+                                    plate_verification="snapshot"
+                                )
+                except Exception as e:
+                    logger.debug(f"On-demand plate recovery failed: {e}")
+
         for key, label in self.preview_values.items():
             text = values.get(key) or ""
             label.setText(text or _EMPTY)
             label.setToolTip(text)
         plate = self.preview_values["plate"]
-        plate.setFont(theme.mono_font(bold=True) if values["plate"] else theme.ui_font())
-        if not values["plate"]:
+        plate.setFont(theme.mono_font(bold=True) if values.get("plate") else theme.ui_font())
+        if not values.get("plate"):
             plate.setText("No plate")
-        theme.set_tone(plate, "" if values["plate"] else "muted")
+        theme.set_tone(plate, "" if values.get("plate") else "muted")
 
-        observation = self._observation(record)
         self._show_snapshot(record, observation)
         self._show_details(record, observation)
 

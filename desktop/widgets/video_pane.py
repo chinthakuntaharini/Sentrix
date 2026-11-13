@@ -164,35 +164,55 @@ class VideoPane(QWidget):
             plate_conf = det.get('plate_confidence', 0.0)
             is_watchlist = det.get('watchlist_hit', False)
 
-            # Color scheme: Red for watchlist alert, Emerald for plate found, Amber for vehicle only
+            # Color scheme: Red for watchlist alert, Neon Green matching reference video
             if is_watchlist:
                 box_color = (0, 0, 255)       # Red (BGR)
                 badge_bg = (0, 0, 180)
-            elif plate:
-                box_color = (0, 230, 115)     # Vibrant Emerald Green
-                badge_bg = (0, 140, 70)
             else:
-                box_color = (255, 175, 0)     # Vibrant Amber / Cyan
-                badge_bg = (180, 120, 0)
+                box_color = (0, 255, 64)      # Vibrant Neon Green (BGR)
+                badge_bg = (0, 140, 40)
 
             # Draw vehicle bounding box with corner accents
-            cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, 2, cv2.LINE_AA)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, 1, cv2.LINE_AA)
 
-            # Corner accents
-            corner_len = min(20, (x2 - x1) // 4, (y2 - y1) // 4)
+            # Corner accents (reticle style from reference video)
+            corner_len = min(24, max(8, (x2 - x1) // 4, (y2 - y1) // 4))
             if corner_len > 4:
                 # Top-Left
-                cv2.line(frame, (x1, y1), (x1 + corner_len, y1), box_color, 4, cv2.LINE_AA)
-                cv2.line(frame, (x1, y1), (x1, y1 + corner_len), box_color, 4, cv2.LINE_AA)
+                cv2.line(frame, (x1, y1), (x1 + corner_len, y1), box_color, 3, cv2.LINE_AA)
+                cv2.line(frame, (x1, y1), (x1, y1 + corner_len), box_color, 3, cv2.LINE_AA)
                 # Top-Right
-                cv2.line(frame, (x2, y1), (x2 - corner_len, y1), box_color, 4, cv2.LINE_AA)
-                cv2.line(frame, (x2, y1), (x2, y1 + corner_len), box_color, 4, cv2.LINE_AA)
+                cv2.line(frame, (x2, y1), (x2 - corner_len, y1), box_color, 3, cv2.LINE_AA)
+                cv2.line(frame, (x2, y1), (x2, y1 + corner_len), box_color, 3, cv2.LINE_AA)
                 # Bottom-Left
-                cv2.line(frame, (x1, y2), (x1 + corner_len, y2), box_color, 4, cv2.LINE_AA)
-                cv2.line(frame, (x1, y2), (x1, y2 - corner_len), box_color, 4, cv2.LINE_AA)
+                cv2.line(frame, (x1, y2), (x1 + corner_len, y2), box_color, 3, cv2.LINE_AA)
+                cv2.line(frame, (x1, y2), (x1, y2 - corner_len), box_color, 3, cv2.LINE_AA)
                 # Bottom-Right
-                cv2.line(frame, (x2, y2), (x2 - corner_len, y2), box_color, 4, cv2.LINE_AA)
-                cv2.line(frame, (x2, y2), (x2, y2 - corner_len), box_color, 4, cv2.LINE_AA)
+                cv2.line(frame, (x2, y2), (x2 - corner_len, y2), box_color, 3, cv2.LINE_AA)
+                cv2.line(frame, (x2, y2), (x2, y2 - corner_len), box_color, 3, cv2.LINE_AA)
+
+            # Floating License Plate Popup with Solid White Border
+            plate_crop = det.get('plate_crop')
+            if plate_crop is not None and isinstance(plate_crop, np.ndarray) and plate_crop.size > 0:
+                pch, pcw = plate_crop.shape[:2]
+                ar = pcw / max(1.0, float(pch))
+                popup_w = min(max(100, int((x2 - x1) * 0.75)), 260)
+                popup_h = max(28, min(80, int(popup_w / max(1.5, ar))))
+                popup_x1 = max(4, min(fw - popup_w - 4, (x1 + x2) // 2 - popup_w // 2))
+                popup_y1 = y1 - popup_h - 10
+                if popup_y1 < 4:
+                    popup_y1 = min(fh - popup_h - 4, y2 + 8)
+                popup_x2 = popup_x1 + popup_w
+                popup_y2 = popup_y1 + popup_h
+
+                cv2.rectangle(frame, (popup_x1, popup_y1), (popup_x2, popup_y2), (255, 255, 255), 3, cv2.LINE_AA)
+                try:
+                    inner_w, inner_h = popup_x2 - popup_x1 - 6, popup_y2 - popup_y1 - 6
+                    if inner_w > 0 and inner_h > 0:
+                        scaled_crop = cv2.resize(plate_crop, (inner_w, inner_h), interpolation=cv2.INTER_LINEAR)
+                        frame[popup_y1 + 3:popup_y2 - 3, popup_x1 + 3:popup_x2 - 3] = scaled_crop
+                except Exception:
+                    pass
 
             # Header badge text
             if self.overlay_mode == 'boxes':
@@ -209,8 +229,8 @@ class VideoPane(QWidget):
                 badge_y2 = y1
                 badge_x2 = min(fw, x1 + tw + 4)
 
-                cv2.rectangle(frame, (x1, badge_y1), (badge_x2, badge_y2), badge_bg, -1)
-                cv2.rectangle(frame, (x1, badge_y1), (badge_x2, badge_y2), box_color, 1, cv2.LINE_AA)
+                cv2.rectangle(frame, (x1, badge_y1), (badge_x2, badge_y2), (0, 0, 0), -1)
+                cv2.rectangle(frame, (x1, badge_y1), (badge_x2, badge_y2), (255, 255, 255), 1, cv2.LINE_AA)
 
                 # Text inside badge
                 cv2.putText(

@@ -57,6 +57,11 @@ class MainWindow(QMainWindow):
         self.bridge = None            # EngineBridge
         self._init_multicam_storage()
 
+        # Site map and speed alarms (multicam/site_map.py, desktop/speed_monitor.py)
+        self.site_map_window = None
+        self._speed_banner = False
+        self._init_site_map()
+
         # Raw-feed mode (detection disabled when model unavailable)
         self._raw_feed_mode = False
         
@@ -235,6 +240,22 @@ class MainWindow(QMainWindow):
             self.nav_buttons[key] = button
             row.addWidget(button)
         self.nav_buttons["live"].setChecked(True)
+
+        # Site map: opens its own window; the count shows speed alarms waiting to be acknowledged
+        self.site_map_button = self._nav_button("Site Map", "map")
+        self.site_map_button.setToolTip("Map of the site: camera points, paths, speed alarms, "
+                                        "history by location and journey replay (Ctrl+M)")
+        self.site_map_button.clicked.connect(self._open_site_map)
+        QShortcut(QKeySequence("Ctrl+M"), self, activated=self._open_site_map)
+        row.addWidget(self.site_map_button)
+        self.speed_alarm_badge = QLabel("")
+        theme.set_tone(self.speed_alarm_badge, "danger")
+        self.speed_alarm_badge.setToolTip("Speed alarms waiting to be acknowledged")
+        self.speed_alarm_badge.hide()
+        row.addWidget(self.speed_alarm_badge)
+        row.addSpacing(6)
+        row.addWidget(self._divider(), 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addSpacing(6)
 
         # Application menus (filled in by _setup_menus)
         self.nav_menu_buttons: Dict[str, QToolButton] = {}
@@ -685,6 +706,10 @@ class MainWindow(QMainWindow):
         watchlist_action.triggered.connect(self._open_watchlist)
         tools_menu.addAction(watchlist_action)
 
+        site_map_action = QAction("Site Map...", self)
+        site_map_action.triggered.connect(self._open_site_map)
+        tools_menu.addAction(site_map_action)
+
         settings_action = QAction("Settings...", self)
         settings_action.triggered.connect(self._open_settings)
         tools_menu.addAction(settings_action)
@@ -782,6 +807,7 @@ class MainWindow(QMainWindow):
                 from desktop.settings import load_settings
                 self.settings = load_settings()
                 self._apply_settings_live()
+                self.speed_monitor.refresh()          # the speed limit may have changed
         except ImportError:
             QMessageBox.information(self, "Settings", "Settings dialog not yet implemented")
 
@@ -1276,6 +1302,7 @@ class MainWindow(QMainWindow):
             self.bridge.event_raised.connect(self.event_pane.add_event)
             self.bridge.event_raised.connect(self._on_engine_event)
             self.bridge.observation_ready.connect(self._on_observation)
+            self.bridge.observation_ready.connect(self.speed_monitor.on_observation)
             self.bridge.observation_progress.connect(self._on_observation_progress)
             self.bridge.watchlist_hit.connect(self.on_watchlist_hit)
             self.bridge.cameras_changed.connect(self._on_cameras_changed)
@@ -1524,6 +1551,69 @@ class MainWindow(QMainWindow):
             logger.error(f"Error starting feeds: {e}")
             QMessageBox.critical(self, "Error", f"Failed to start feeds:\n{str(e)}")
 
+    # ------------------------------------------------------------------
+    # Site map and speed alarms
+    # ------------------------------------------------------------------
+
+    def _init_site_map(self):
+        from desktop.settings import get_settings_path
+        from desktop.speed_monitor import SpeedMonitor
+        from multicam.site_map import SiteMapStore
+        self.site_map = SiteMapStore(get_settings_path().parent)
+        self.speed_monitor = SpeedMonitor(self.site_map, self.history_store, self.registry, self)
+        self.speed_monitor.alarms_raised.connect(self._on_speed_alarms)
+        self.speed_monitor.analysis_changed.connect(self._update_speed_badge)
+        QTimer.singleShot(0, self.speed_monitor.refresh)
+
+    def _open_site_map(self, _checked: bool = False):
+        """The site map window (one at a time; brought to the front when already open)."""
+        if self.site_map_window is None:
+            from desktop.widgets.site_map_window import SiteMapWindow
+            self.site_map_window = SiteMapWindow(self.site_map, self.speed_monitor, self.registry,
+                                                 self.settings, self)
+            self.site_map_window.cameras_changed.connect(self._apply_camera_changes)
+        self.site_map_window.settings = self.settings
+        self.site_map_window.show()
+        self.site_map_window.raise_()
+        self.site_map_window.activateWindow()
+        return self.site_map_window
+
+    def _update_speed_badge(self):
+        count = 0 if self.speed_monitor.demo else len(self.speed_monitor.open_alarms())
+        self.speed_alarm_badge.setText(f"{count} speed alarm{'s' if count != 1 else ''}")
+        self.speed_alarm_badge.setVisible(count > 0)
+        if count == 0 and self._speed_banner and hasattr(self.video_pane, 'clear_banner'):
+            self.video_pane.clear_banner()
+            self._speed_banner = False
+
+    def _on_speed_alarms(self, alarms):
+        """New speed alarms: sound, banner, tray notice and an entry in the Events feed."""
+        newest = alarms[0]
+        text = (f"SPEED ALARM: {newest['plate']} drove {newest['from_name']} \u2192 {newest['to_name']} "
+                f"({newest['distance_m'] / 1000:.2f} km) in {int(newest['seconds'] // 60)} min "
+                f"{int(newest['seconds'] % 60)} s \u2248 {newest['speed_kmh']:g} km/h "
+                f"(limit {newest['limit_kmh']:g} km/h)")
+        if len(alarms) > 1:
+            text += f" and {len(alarms) - 1} more"
+        if hasattr(self.video_pane, 'show_banner'):
+            self.video_pane.show_banner(text + "  -  open the Site Map to review", "red")
+            self._speed_banner = True
+        self.status_bar.showMessage(text, 15000)
+        if self.system_tray:
+            self.system_tray.showMessage(f"Speed alarm: {newest['plate']}", text,
+                                         QSystemTrayIcon.MessageIcon.Critical, 10000)
+        for alarm in alarms:
+            self.event_pane.add_event({
+                "event_type": "speed_alarm", "category": "alert", "timestamp": alarm["arrived"],
+                "camera_name": alarm["to_name"], "plate_display": alarm["plate"],
+                "message": (f"{alarm['from_name']} \u2192 {alarm['to_name']}: {alarm['speed_kmh']:g} km/h, "
+                            f"limit {alarm['limit_kmh']:g} km/h"),
+            })
+        from PyQt6.QtWidgets import QApplication
+        for delay in (0, 350, 700):                  # three short beeps
+            QTimer.singleShot(delay, QApplication.beep)
+        logger.warning(f"Speed alarm: {text}")
+
     def on_watchlist_hit(self, alert: Dict[str, Any]):
         """
         Handle watchlist hit notification.
@@ -1554,6 +1644,8 @@ class MainWindow(QMainWindow):
         """Handle window close event."""
         try:
             # Stop the preview and all threads, release resources
+            if self.site_map_window is not None:
+                self.site_map_window.close()
             if self.bridge is not None:
                 self.bridge.detach()
             if hasattr(self.video_pane, 'shutdown'):

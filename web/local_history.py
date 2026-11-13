@@ -81,7 +81,7 @@ class LocalHistory:
         def read(store):
             hits = store.observation_ids_with_event("watchlist_hit")
             records = []
-            for obs in store.recent_observations(limit, reliable_plates_only=False):
+            for obs in store.recent_observations(limit, reliable_plates_only=True):
                 if obs.get("result_state") == "pending":
                     continue                       # still in view: its one result is not decided yet
                 plate = obs.get("plate_display") or obs.get("plate_norm")

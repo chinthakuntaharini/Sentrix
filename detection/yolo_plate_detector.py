@@ -28,10 +28,10 @@ Candidate = Tuple[np.ndarray, Tuple[int, int, int, int], float]
 class YOLOPlateDetector:
     """Plate localisation with a dedicated YOLOv8 plate model."""
 
-    PAD_X = 0.06          # keep the outermost characters whole
-    PAD_Y = 0.15
+    PAD_X = 0.08          # keep the outermost characters whole
+    PAD_Y = 0.16
 
-    def __init__(self, model_path: Optional[str] = None, confidence_threshold: float = 0.25,
+    def __init__(self, model_path: Optional[str] = None, confidence_threshold: float = 0.15,
                  device: Optional[str] = None, imgsz: int = 640):
         self.confidence_threshold = confidence_threshold
         self.imgsz = imgsz
@@ -46,6 +46,12 @@ class YOLOPlateDetector:
             from ultralytics import YOLO
             if self.device is None:
                 self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            if self.device == "cpu":
+                try:
+                    num_threads = min(4, max(1, (os.cpu_count() or 4) // 2))
+                    torch.set_num_threads(num_threads)
+                except Exception:
+                    pass
             model = YOLO(str(path))
             names = {str(v).lower() for v in getattr(model, "names", {}).values()}
             if not any("plate" in n for n in names):
@@ -66,9 +72,11 @@ class YOLOPlateDetector:
         if self.model is None or image is None or image.size == 0:
             return []
         h, w = image.shape[:2]
+        # Preserve small plate detail by using at least 384px resolution
+        eval_imgsz = min(self.imgsz, max(384, int(round(max(h, w) / 32.0) * 32)))
         try:
             with self._lock:
-                result = self.model(image, conf=self.confidence_threshold, imgsz=self.imgsz,
+                result = self.model(image, conf=self.confidence_threshold, imgsz=eval_imgsz,
                                     device=self.device, verbose=False)[0]
         except Exception as e:
             logger.debug(f"YOLO plate detection error: {e}")
@@ -78,7 +86,7 @@ class YOLOPlateDetector:
             for (x1, y1, x2, y2), conf in zip(result.boxes.xyxy.cpu().numpy(), result.boxes.conf.cpu().numpy()):
                 x1, y1 = max(0, int(x1)), max(0, int(y1))
                 x2, y2 = min(w, int(x2)), min(h, int(y2))
-                if x2 - x1 >= 12 and y2 - y1 >= 6:
+                if x2 - x1 >= 10 and y2 - y1 >= 5:
                     boxes.append((x1, y1, x2, y2, float(conf)))
         boxes.sort(key=lambda b: b[4], reverse=True)
         return boxes
@@ -101,7 +109,7 @@ class YOLOPlateDetector:
 
         out: List[Candidate] = []
         for score, (x1, y1, x2, y2) in ranked[:max_candidates]:
-            px, py = int((x2 - x1) * self.PAD_X), int((y2 - y1) * self.PAD_Y)
+            px, py = max(2, int((x2 - x1) * self.PAD_X)), max(2, int((y2 - y1) * self.PAD_Y))
             box = (max(0, x1 - px), max(0, y1 - py), min(vw, x2 + px), min(vh, y2 + py))
             crop = vehicle_image[box[1]:box[3], box[0]:box[2]]
             if crop.size:

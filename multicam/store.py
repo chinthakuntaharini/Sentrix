@@ -25,7 +25,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 from multicam.timeutil import utc_iso
 
@@ -209,7 +212,7 @@ def _row_to_dict(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
                 pass
     if "embedding" in data:
         blob = data["embedding"]
-        data["embedding"] = np.frombuffer(blob, dtype=np.float32).copy() if blob else None
+        data["embedding"] = (np.frombuffer(blob, dtype=np.float32).copy() if (np is not None and blob) else blob)
     return data
 
 

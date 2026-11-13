@@ -91,3 +91,12 @@ captures/
 # Temporary files
 *.tmp
 *.temp
+scratch/
+test_evidence/
+test_prof_ev/
+field_evidence/
+report_overleaf/
+academic_skills_repos/
+baseline_git_status.txt
+baseline_working_tree.patch
+*.patch

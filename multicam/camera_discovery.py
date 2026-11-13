@@ -13,7 +13,10 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
-import cv2
+try:
+    import cv2
+except ImportError:
+    cv2 = None
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +82,9 @@ def detect_connected_cameras(max_probe: int = 6) -> List[Dict[str, Any]]:
     """
     system_names = get_system_camera_names()
     detected: List[Dict[str, Any]] = []
+
+    if cv2 is None:
+        return detected
 
     # Map friendly names to probe indices
     iriun_found_in_names = any("iriun" in n.lower() for n in system_names)

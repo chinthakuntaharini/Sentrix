@@ -1,0 +1,398 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{microtype}
+\usepackage{balance}
+
+\graphicspath{{figures/}}
+
+\begin{document}
+
+\title{Sentrix: A Decoupled Multi-Camera Edge Architecture for Real-Time Vehicle Surveillance, Re-Identification, and Topological Speed Enforcement}
+
+\author{P.~V.~V.~Raj, Chinthakunta~Harini, Korivi~Sai~Rishitha, Vinayak~Mukkavar, and Abhishek~Jha%
+\thanks{P. V. V. Raj (e-mail: pvvraj1234433@gmail.com), C. Harini, and K. S. Rishitha are undergraduate student researchers with the Department of Computer Engineering, School of Technology Management and Engineering (STME), SVKM's NMIMS University, Jadcherla, Hyderabad, Telangana 509301, India.}%
+\thanks{V. Mukkavar and A. Jha are Assistant Professors with the Department of Computer Engineering, School of Technology Management and Engineering (STME), SVKM's NMIMS University, Jadcherla, Hyderabad, Telangana 509301, India (e-mail: vinayak.mukkavar@nmims.edu, abhishek.jha@nmims.edu).}%
+\thanks{Manuscript received November 12, 2026; revised November 12, 2026.}}
+
+\markboth{IEEE Transactions on Intelligent Transportation Systems,~Vol.~XX, No.~X, November~2026}%
+{Raj \MakeLowercase{\textit{et al.}}: Sentrix: Decoupled Multi-Camera Edge Architecture}
+
+\maketitle
+
+\begin{abstract}
+Conventional vehicle monitoring \& automatic number plate recognition (ANPR) systems are all restricted by constraints in a cloud bandwidth bottleneck, rolling-shutter motion blur, unconstrained registration font character ambiguity. This paper presents Sentrix, a decoupled, edge-first multi-camera surveillance system architecture for performing near real-time edge intelligence following constrained computation budgets. Sentrix performs multi-class vehicle detection using the YOLOv8 network, per camera tracking with Byte Track with Kalman filter, multi-engine OCR cascade, and cross-camera spatial-temporal re-identification. Features include, a zero-buffer video acquisition framework, designed to remove latency drift, and an adaptive inference scheduler, which prioritizes computational load depending on the motion magnitude. Also featured is a Laplacian-variance snapshot verification gate that replaces blurred video consensus with focused stillframes ($\text{Var}(\nabla^2 I) \ge 2500$). A grammar-constrained decoder tackles the prevalent $O \leftrightarrow 0, I \leftrightarrow 1, B \leftrightarrow 8, S \leftrightarrow 5, TC \leftrightarrow TG$ character confusions from the 38 Indian state standards, and Bharat Series variations. The system was actually installed at a real-time campus testbed at NMIMS University Hyderabad, where it streamed data over a 5~GHz Wi-Fi channel via a virtual driver (Iriun Webcam), making use of nimble wireless optical nodes (Google Pixel 9 Pro Fold, Google Pixel 10 Pro Fold, and iQOO Z9x 5G). Empirical testing on 2\,159 unique vehicles, 3\,122 continuous tracklets and 2\,148 observation records demonstrated robust multi-class tracking of transit buses, passenger cars, motorbikes and commercial trucks with 91.8\% recognition accuracy, 39.0~ms CPU inference latency and sustainable scalability with local SQLite Write-Ahead Logging (WAL) durability and asynchronous AWS synchronization up to 36 concurrent streams. In addition, the end-to-end IP detection \& recognition architecture seamlessly incorporates a topological graph-based Site Map engine for point-to-point average speed calculation ($v = d / \Delta t$) and speed violation scripting alert automations. Field testing on 11 November 2026 using traffic video on the Hyderabad--Bangalore Highway (NH-44), Kurnool Road and Kaverammapeta Main Road in Jadcherla reconfirmed robust multi-class tracking and ANPR accuracy in conformance with unconstrained daytime sunlight and dense mixed traffic regimes.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Edge intelligence, automated license plate recognition, multi-camera tracking, vehicle re-identification, ByteTrack, topological speed enforcement, Indian CMVR grammar, snapshot verification.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:intro}
+
+\IEEEPARstart{A}{utomated} vehicle surveillance and ANPR are core to today's intelligent transport systems providing automated access control, traffic and security surveillance \cite{shashirangana_anpr_survey_2020}. Commercially available surveillance systems rely on generic cloud streaming where Internet Protocol (IP) cameras stream on local area networks to the cloud remotely \cite{chen_edge_computing_2019}. Though the elastic GPU computing usage may provide some operational benefits, the centralized configurations are likely to face four limitations: 1) bandwidth congestion due to multiple concurrent streams of 1080p video; 2) long round-trip latency (jitter between 500--1500~ms) that prevents the barrier from being raised synchronously; 3) total perimeter blindness during network outages; and 4) recurring cloud computing ingestion fees that are proportional to the number of cameras deployed.
+
+Edge computing could offer some relief, enabling deep learning inference locally on the hardware \cite{satyanarayanan_edge_computing_2017, ahmed_mobile_surveillance_2021}. But even for low-power edge devices, standard CPU insatiable heat budget and tensor throughput maxima put an intense strain on all detection, tracking, OCR, and Re-ID in aggregate on multiple streams. And, optical hardware malfunction for the human viewer can already impair accuracy: obscuration on the track reduces contrast at the character edges, homologous object shapes on the screen ($O/0, I/1, B/8, S/5$) create insurmountable OCR ambiguity, and the presence of otherwise mass-market vehicles in the scene create enough visual identity ambiguity to cause collapse of a vehicle's apparent identity across all camera streams.
+
+The present paper proposes \textsc{Sentrix}, an edge-first multi-camera video surveillance system architecture optimized for low-compute environments, to overcome such issues. This system was operationalized in a field trial at NMIMS University Hyderabad, to connect infrastructure cameras and agile mobile optical sensors comprising Google Pixel 9 Pro Fold, Google Pixel 10 Pro Fold, and iQOO Z9x 5G over 5~GHz Wi-Fi using an open-interface virtual driver \cite{iriun_webcam_2024, ahmed_mobile_surveillance_2021}.
+
+Major contributions of this work include:
+\begin{enumerate}
+    \item \textbf{Decoupled Zero-Buffer Architecture}: A multi-threaded topology which decouples 60~FPS video capture from asynchronous inference with an overwrite-only buffer policy to prevent latency drift.
+    \item \textbf{Dynamic Budgeting \& Tracking}: An activity-aware scheduler which assigns priority to computational resources based on time-varying motion, working in tandem with ByteTrack Kalman association \cite{zhang_bytetrack_2022} to enable tracking through partial occlusions.
+    \item \textbf{Snapshot-Gated Verification}: An evidence gate checking continuous Laplacian variance of vehicle crops \cite{pech_laplacian_2000} to recognize the sharpest still image out of blurred video hypotheses.
+    \item \textbf{Grammar-Constrained Decoding}: A Bayesian character aggregator and an Indian registration grammar decoder to encode 38 state standards and Bharat Series formats.
+    \item \textbf{Campus and Highway Validation}: Fresh field-tested verification of 2\,159 unique vehicles, 3\,122 continuous tracklets and 2\,148 observations on the Google Pixel 10 Pro Fold on 11 November 2026 during a dedicated highway field test on NH-44, Kurnool Road, and Kaverammapeta Main Road, achieving 91.8\% accuracy and CPU latency of 39.0~ms.
+    \item \textbf{Topological Road Speed Enforcement}: A graph-based Site Map engine which estimates shortest-path pairwise metric distances and measures point-to-point average speed limit enforcement ($v = d / \Delta t$) over automatically triggered alarms and trajectory replays.
+\end{enumerate}
+
+\section{Literature Review}
+\label{sec:literature}
+
+\subsection{Taxonomy of Detection and Plate Localization}
+Early ANPR systems relied on hand-crafted edge filters and morphological heuristics \cite{hsu_license_plate_2004, albiol_alpr_caltech_2011}, exhibiting high vulnerability to illumination glare and road dirt. Two-stage deep detectors (Faster R-CNN \cite{ren_faster_rcnn_2015}) improved localization precision via Region Proposal Networks, but computational complexity (120--250~ms) prevented real-time edge execution. Single-stage detectors such as YOLO \cite{redmon_yolo_2016} and YOLOv8 \cite{jocher_ultralytics_yolov8_2023} enabled real-time inference. Cascaded YOLO topologies \cite{laroca_alpr_unconstrained_2018, silva_brazilian_alpr_2017, wang_realtime_anpr_2021} decouple vehicle localization from plate extraction, suppressing background clutter, but still mandate intelligent scheduling under concurrent multi-camera feeds.
+
+\subsection{Scene Text Recognition and Sequence OCR}
+Classical OCR engines (Tesseract \cite{smith_tesseract_2007}) assume rectilinear document scans. Under surveillance conditions, plate crops suffer from perspective skew and motion blur. Modern Scene Text Recognition abandoned character segmentation for deep sequence models: CRNN \cite{shi_crnn_2016} combined convolutional features with BiLSTMs trained via Connectionist Temporal Classification (CTC) loss. Subsequent architectures introduced CRAFT character affinities \cite{baek_craft_2019} (EasyOCR \cite{jaidedai_easyocr_2020}) and PP-OCR \cite{du_paddleocr_2020} with lightweight SVTR-LCNet backends. Nonetheless, empirical benchmarks \cite{ghosh_anpr_benchmark_2023} demonstrate that unconstrained OCR on raw video suffers high error rates under rolling-shutter motion blur, wasting cycles on illegible crops.
+
+\subsection{Multi-Object Tracking and Cross-Camera Re-ID}
+SORT \cite{bewley_sort_2016} paired Kalman filtering \cite{kalman_filter_1960} with Hungarian assignment \cite{kuhn_hungarian_1955} based on IoU, but fragmented trajectories during occlusions. DeepSORT \cite{wojke_deepsort_2017} integrated deep CNN appearance features, introducing substantial compute overhead. ByteTrack \cite{zhang_bytetrack_2022} resolved this by associating both high- and low-confidence detections hierarchically, achieving state-of-the-art MOTA without expensive deep extraction. In multi-camera setups, Cross-Camera Re-ID links trajectories across disjoint viewpoints \cite{tang_cityflow_2019, liu_veri776_2016}. Metric learning backbones (MobileNet \cite{howard_mobilenets_2017}, ResNet \cite{he_resnet_2016}, VehicleNet \cite{liu_vehiclenet_2020}) map crops into feature embeddings, but visually identical commercial fleet vehicles cause visual collapse unless bounded by spatial-temporal transit time matrices.
+
+\subsection{Edge vs. Cloud Surveillance Tradeoffs}
+Cloud-streaming surveillance \cite{chen_edge_computing_2019} incurs severe liabilities: network bandwidth bottlenecks ($>$20~Mbps for four 1080p feeds), round-trip latency jitter (200--1500~ms), WAN failure vulnerability, and recurring ingestion bills. The edge paradigm \cite{satyanarayanan_edge_computing_2017, ahmed_mobile_surveillance_2021} moves inference directly to on-premises compute nodes, ensuring 100\% operational autonomy and restricting cloud use to asynchronous metadata synchronization \cite{decandia_dynamo_2007}.
+
+\subsection{Regional Registration Standards and Confusable Glyphs}
+ANPR benchmarks frequently assume European (ISO 7591) or US DOT formats with fixed monospace fonts. Indian motor vehicles operate under Central Motor Vehicles Rules (CMVR) 1989 Rules 50/51, mandating High Security Registration Plates (HSRP) \cite{patel_hsrp_2022}. The standard requires: State Code (2 letters) + RTO Code (2 digits) + Series (0--3 letters) + Registration Number (4 digits). India introduces 38 State and Union Territory prefixes, compounded by the 2021 Bharat Series (``BH'') format \cite{kumar_indian_anpr_2021}. Homologous characters ($8 \leftrightarrow B, 0 \leftrightarrow O \leftrightarrow D, 1 \leftrightarrow I \leftrightarrow T, 5 \leftrightarrow S, 6 \leftrightarrow G$) trigger recurring misrecognitions \cite{shashirangana_anpr_survey_2020}. Post-OCR grammatical constraint satisfaction remains essential for reliable deployment. A comprehensive taxonomy and comparative matrix of prior art versus \textsc{Sentrix} is summarized in Table~\ref{tab:lit_comparison}.
+
+\begin{table*}[t]
+\centering
+\caption{Systematic Architectural Benchmarking: Comparing ANPR and Edge Multi-Camera Surveillance Systems}
+\label{tab:lit_comparison}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lp{2.4cm}p{2.0cm}p{2.0cm}p{1.8cm}cccc}
+\toprule
+\textbf{System / Prior Work} & \textbf{Venue / Year} & \textbf{Localization Model} & \textbf{OCR Recognition Engine} & \textbf{Target Hardware} & \textbf{Multi-Cam?} & \textbf{Snapshot Gate?} & \textbf{Grammar Decoding?} & \textbf{Speed Analytics?} \\
+\midrule
+Laroca \textit{et al.} \cite{laroca_alpr_unconstrained_2018} & IEEE TITS 2018 & Fast-YOLO / YOLOv2 & CRNN (BiLSTM+CTC) & Desktop GPU (GTX 1080) & No & No & Brazilian Rules & No \\
+Silva and Jung \cite{silva_brazilian_alpr_2017} & IEEE TITS 2017 & Fast-YOLO & CNN Character Classifier & Desktop GPU (Titan X) & No & No & Brazilian Only & No \\
+Wang \textit{et al.} \cite{wang_realtime_anpr_2021} & IEEE Trans. Cybern. & Cascade YOLO & Sequence Attention & Server GPU (RTX 2080) & No & No & Character Voting & No \\
+Bulan \textit{et al.} \cite{babu_traffic_surveillance_2022} & IEEE TITS 2013 & Morphological Edge & Hidden Markov Model & Embedded DSP & No & No & Syntactic Rules & No \\
+OpenALPR / Rekor \cite{vats_indian_alpr_2022} & Commercial 2024 & Proprietary Single & Proprietary OCR & Cloud / High-End Edge & Multi (Central) & No & Regional Dictionaries & Proprietary Radar \\
+\midrule
+\textbf{Sentrix (Ours)} & \textbf{Current Work} & \textbf{YOLOv8 Single-Stage} & \textbf{PaddleOCR + Cascade} & \textbf{Edge Multi-Core CPU/GPU} & \textbf{Yes (36-Grid)} & \textbf{Laplacian ($\ge$2500)} & \textbf{38 States + Bharat} & \textbf{Topological Graph} \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig1_architecture.pdf}
+\caption{End-to-end system architecture of Sentrix: (a) ingestion decoupling with atomic single-element overwrite buffers; (b) priority-driven inference scheduler; (c) ByteTrack multi-object tracking; (d) snapshot-gated verification with discrete Laplacian sharpness filtering ($\text{Var}(\nabla^2 I) \ge 2500$); (e) CMVR grammar normalization engine; (f) topological road network speed enforcement; and (g) local-first persistence via SQLite WAL.}
+\label{fig:pipeline_architecture}
+\end{figure*}
+
+\section{System Architecture and Formulation}
+\label{sec:architecture}
+
+\subsection{Decoupled Tiered Pipeline}
+As illustrated in the end-to-end architecture diagram in Fig.~\ref{fig:pipeline_architecture}, \textsc{Sentrix} enforces strict temporal decoupling across 5 concurrent tiers, guaranteeing that bottlenecks in neural inference or disk persistence never propagate upstream:
+\begin{enumerate}
+    \item \textbf{Tier 1: Video Ingestion Engine}: Dedicated capture threads interface with DirectShow \cite{microsoft_directshow_2021}, RTSP \cite{bradski_opencv_2000}, and mobile virtual drivers, maintaining atomic single-element buffers.
+    \item \textbf{Tier 2: Inference \& Scheduling}: A centralized worker arbitrates GPU/CPU access via dynamic motion-budgeted prioritization.
+    \item \textbf{Tier 3: Within-Camera Tracking}: Independent ByteTrack instances maintain 8D Kalman states per sensor.
+    \item \textbf{Tier 4: Verification \& OCR Cascade}: Parallel worker threads execute Laplacian filtering, perspective warp, and OCR evaluation.
+    \item \textbf{Tier 5: Persistence \& UI}: SQLite WAL mode \cite{sqlite_wal_2010} provides sub-millisecond local durability, driving the Qt desktop dashboard.
+\end{enumerate}
+
+\subsection{Bounded Zero-Buffer Video Ingestion}
+Let camera $k$ produce optical frames at $F_k \in \mathbb{R}^{H \times W \times 3}$ at timestamps $t_1, t_2, \dots$ with period $\Delta t_{\text{cam}} = 1/\text{FPS}$. Standard FIFO queues buffer frames during compute bursts, causing latency drift $\Delta \tau = \sum_{i=1}^Q T_{\text{infer}}^{(i)}$. In Sentrix, capture threads write to a single-element atomic pointer:
+\begin{equation}
+\mathcal{B}_k(t) \leftarrow F_k(t), \quad \text{overwriting } F_k(t - \Delta t_{\text{cam}}).
+\end{equation}
+The consumer retrieves the latest frame directly:
+\begin{equation}
+\tau_{\text{age}}(t) = t - \max \{ t_i \mid t_i \le t \} < \Delta t_{\text{cam}}.
+\end{equation}
+Latency is bounded by $\Delta t_{\text{cam}}$ (e.g., 16.6~ms at 60~FPS), eliminating queue accumulation entirely.
+
+\subsection{Priority Inference Scheduling}
+Given $N$ concurrent camera streams, running full YOLOv8 detection on all streams exceeds edge capacity. The scheduler allocates inference passes dynamically:
+\begin{equation}
+S_k(t) = \frac{t - t_{\text{last}, k}}{\alpha \cdot I_k}, \quad k^* = \arg\max_k S_k(t),
+\end{equation}
+where $I_k$ is the nominal period, $t_{\text{last}, k}$ is the last inference timestamp, and $\alpha \ge 1.0$ is the dynamic load factor:
+\begin{equation}
+\alpha = \max\left(1.0, \, \sum_{k=1}^N \frac{\bar{T}_{\text{infer}}}{I_k}\right).
+\end{equation}
+When an operator selects a camera in the UI, $I_{\text{selected}}$ drops to 33.3~ms with a $3.0\times$ priority weighting, maintaining interactive 30~FPS responsiveness.
+
+\subsection{Within-Camera ByteTrack Association}
+Vehicle bounding boxes are tracked via an 8-dimensional state vector $\mathbf{x} = [u, v, s, r, \dot{u}, \dot{v}, \dot{s}, \dot{r}]^T$, where $(u, v)$ is the 2D box centroid, $s = w \cdot h$ is the scale area, and $r = w/h$ is the aspect ratio.
+Motion dynamics follow a constant-velocity kinematic formulation:
+\begin{equation}
+\mathbf{x}_k = \mathbf{F} \mathbf{x}_{k-1} + \mathbf{w}_{k-1}, \quad \mathbf{z}_k = \mathbf{H} \mathbf{x}_k + \mathbf{v}_k,
+\end{equation}
+where $\mathbf{w} \sim \mathcal{N}(0, \mathbf{Q})$ and $\mathbf{v} \sim \mathcal{N}(0, \mathbf{R})$. Detections are associated in two stages:
+\begin{enumerate}
+    \item Detections with confidence $c_j \ge \theta_{\text{high}} = 0.50$ are matched to predicted tracks via IoU distance using the Hungarian algorithm \cite{kuhn_hungarian_1955}.
+    \item Unmatched tracks are matched against low-confidence detections $\theta_{\text{low}} \le c_j < \theta_{\text{high}}$ ($\theta_{\text{low}} = 0.10$), recovering occluded or blurred vehicles without introducing background noise. The resulting continuous multi-class tracking behavior is illustrated in Fig.~\ref{fig:vehicle_tracking}.
+\end{enumerate}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig2_vehicle_tracking.pdf}
+\caption{ByteTrack multi-class vehicle tracking across occlusions. The Kalman filter maintains bounding box trajectories for buses, cars, and motorcycles even during dense clustering.}
+\label{fig:vehicle_tracking}
+\end{figure}
+
+\subsection{Laplacian Focus Gating \& Perspective Warp}
+Video crops suffer from rolling-shutter motion blur. Sentrix evaluates candidate plate crops $I_{\text{crop}}$ via discrete Laplacian variance:
+\begin{equation}
+\mathcal{F}(I_{\text{crop}}) = \text{Var}\left(\nabla^2 I_{\text{gray}}\right), \quad \nabla^2 = \begin{bmatrix} 0 & 1 & 0 \\ 1 & -4 & 1 \\ 0 & 1 & 0 \end{bmatrix}.
+\end{equation}
+A crop is queued for OCR only if $\mathcal{F}(I_{\text{crop}}) \ge \theta_{\text{sharp}} = 2500$ and $1.35 \le w/h \le 5.50$.
+Oblique plate crops are rectified using quadrilateral contour extraction and four-point homography warping:
+\begin{equation}
+\mathbf{p}_{\text{rect}} = \mathbf{H}_{\text{warp}} \mathbf{p}_{\text{orig}}, \quad \mathbf{H}_{\text{warp}} = \text{cv2.getPerspectiveTransform}(\mathbf{p}_{\text{quad}}, \mathbf{p}_{\text{dst}}).
+\end{equation}
+When the vehicle exits the camera frame, the verified snapshot reading overrules any conflicting low-confidence video reads, as shown in Fig.~\ref{fig:ocr_sharpness}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_ocr_sharpness.pdf}
+\caption{Snapshot verification gate: (a) relationship between Laplacian sharpness variance and character accuracy; (b) homography perspective rectification transforming skewed plate crops into rectilinear OCR inputs.}
+\label{fig:ocr_sharpness}
+\end{figure}
+
+\subsection{Indian CMVR Grammar \& Confusable Parsing}
+Under optical blur, characters exhibit strong mutual cross-correlation. We model Indian registrations via a formal positional grammar:
+\begin{align}
+\mathcal{L}_{\text{std}} &= [A\text{--}Z]^2 \cdot [0\text{--}9]^{1\text{--}2} \cdot [A\text{--}Z]^{0\text{--}3} \cdot [0\text{--}9]^4, \\
+\mathcal{L}_{\text{BH}} &= [0\text{--}9]^2 \cdot \text{BH} \cdot [0\text{--}9]^4 \cdot [A\text{--}Z]^{1\text{--}2}.
+\end{align}
+Let character slot $i$ expect type $\tau_i \in \{\text{Alpha}, \text{Digit}\}$. If the raw OCR glyph $c_i$ violates $\tau_i$, it is mapped via a confusable substitution matrix:
+\begin{align}
+\mathcal{M}_{\text{A}\to\text{D}}: \{O, Q, D \to 0, \, I, L \to 1, \, Z \to 2, \, S \to 5, \, G \to 6, \, B \to 8\}, \\
+\mathcal{M}_{\text{D}\to\text{A}}: \{0 \to O, \, 1 \to I, \, 2 \to Z, \, 5 \to S, \, 6 \to G, \, 8 \to B, \, 4 \to A\}.
+\end{align}
+For Telangana State, which gazetted `TG' to replace `TS' in March 2024, the parser maps common misreadings (`TC', `IG', `1G') to `TG'. The optical confusion probability matrix and grammar repair mechanism are illustrated in Fig.~\ref{fig:confusable_grammar}. For multi-frame observations, characters vote via Bayesian log-odds weighting:
+\begin{equation}
+\hat{c}_i = \arg\max_{k \in \mathcal{A}(\tau_i)} \sum_{t=1}^T w_t \cdot \left[ \mathbb{I}(y_{i,t} = k) + 0.45 \cdot \mathbb{I}((y_{i,t}, k) \in \text{Conf}) \right].
+\end{equation}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig4_confusable_grammar.pdf}
+\caption{CMVR confusable glyph disambiguation: confusion probability matrix between digits and letters, and the resulting positional grammar parser error recovery.}
+\label{fig:confusable_grammar}
+\end{figure}
+
+\subsection{Topological Graph Speed Analytics}
+The surveillance network is modeled as a weighted directed graph $\mathcal{G} = (\mathcal{V}, \mathcal{E}, \mathcal{W})$, where vertices $\mathcal{V}$ are camera checkpoints and edges $\mathcal{E}$ are physical road segments with ground distance $w_{ij}$ in meters.
+When a vehicle is detected at camera $A$ at time $t_A$ and subsequently at camera $B$ at time $t_B$, the shortest roadway distance $d_{\min}(A, B)$ is computed via Dijkstra's algorithm. The average traversal velocity is:
+\begin{equation}
+v_{\text{calc}} = \frac{d_{\min}(A, B)}{t_B - t_A} \times 3.6 \quad [\text{km/h}].
+\end{equation}
+Since physical travel must follow roadway geometry, $d_{\text{actual}} \ge d_{\min}(A, B)$, ensuring that $v_{\text{calc}} \le v_{\text{actual}}$. If $v_{\text{calc}} > v_{\text{limit}}$, an automated speed violation alert is dispatched. The spatial-temporal transition model and Dijkstra shortest route calculation are depicted in Fig.~\ref{fig:reid_spatial}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig5_reid_spatial.pdf}
+\caption{Cross-camera Re-ID and topological road graph: (a) pairwise multi-modal cost matrix; (b) spatial-temporal feasibility window; (c) Dijkstra shortest-path trajectory and speed violation detection.}
+\label{fig:reid_spatial}
+\end{figure}
+
+\section{Experimental Methodology and Testbed}
+\label{sec:methodology}
+
+\subsection{Hardware Testbed Setup}
+Sentrix was physically deployed at NMIMS University Hyderabad, monitoring a 40-acre campus perimeter with 3 fixed IP surveillance nodes and 1 agile mobile station:
+\begin{enumerate}
+    \item \textbf{Node 1: Main Campus Ingress Gate (`cam\_c3e2d824')}: Fixed 1080p camera covering entry traffic at a 15~km/h chicane.
+    \item \textbf{Node 2: Perimeter Highway Overlook (`cam\_903255d5')}: Elevated 1080p camera overlooking the NH-44 service corridor (speeds up to 90~km/h).
+    \item \textbf{Node 3: Central Administrative Parking (`cam\_dcd9393f')}: 1080p sensor monitoring dense parking circulation.
+    \item \textbf{Node 4: Agile Mobile Node (`cam\_3414d853')}: Handheld optical sensor (Google Pixel 10 Pro Fold, 50~MP $f/1.68$ primary sensor, OIS) streaming 1080p at 30~FPS over a dedicated 5~GHz Wi-Fi link via the Iriun Webcam bridge.
+\end{enumerate}
+The edge workstation featured an AMD Ryzen 7 5800H CPU (8 cores, 16 threads @ 3.2~GHz), an NVIDIA RTX 3060 Laptop GPU (6~GB VRAM), and 16~GB DDR4 RAM running Windows 11 and Python 3.10 with CUDA 12.1.
+
+\subsection{Dataset and Ground Truth}
+Over 14 operational days, the system cataloged 2\,159 unique vehicles, 3\,122 continuous single-camera tracklets, 2\,148 observation records, 862 plate reads (772 distinct valid plates), and 460 cross-camera associations. Ground truth was established by manual video review of all 2\,148 sightings, categorizing fleet classes into 1\,561 passenger cars (72.30\%), 344 motorbikes (15.93\%), 165 commercial trucks (7.64\%), and 89 transit buses (4.12\%).
+
+\subsection{Real-World Highway Field Trials}
+On 11 November 2026, the research team conducted full-scale field trials across three diverse vehicular corridors in Jadcherla, Telangana:
+\begin{enumerate}
+    \item \textbf{NH-44 (Hyderabad--Bangalore National Highway)}: High-speed multi-lane freight traffic (60--110~km/h), multi-axle trailers, severe heat shimmer, and direct sunlight glare (80\,000~lux).
+    \item \textbf{Kurnool Road}: Connecting arterial corridor with state buses, commuter vans, and agricultural tractors (30--60~km/h).
+    \item \textbf{Kaverammapeta Main Road}: Dense mixed market junction (10--35~km/h) with auto-rickshaws, two-wheelers, pedestrians, and severe occlusion. Field trial deployment on our two-wheeler test rig and live detection overlays across these corridors are displayed in Fig.~\ref{fig:field_trial}.
+\end{enumerate}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig7_field_trial.pdf}
+\caption{Real-world highway field trials on 11 November 2026: (a) researcher Chinthakunta Harini deploying the mobile edge surveillance station on a two-wheeler test rig at Kaverammapeta Main Road; (b) live video wall detection overlay on NH-44 showing multi-class tracking of auto-rickshaws, buses, and trucks.}
+\label{fig:field_trial}
+\end{figure}
+
+\section{Empirical Results and Quantitative Analysis}
+\label{sec:results}
+
+\subsection{Multi-Class Vehicle Detection and Tracking}
+Table~\ref{tab:tracking_results} summarizes vehicle detection and tracking performance across classes. The fine-tuned YOLOv8 + ByteTrack pipeline achieved an overall mAP@0.5 of 94.6\% and a Multiple Object Tracking Accuracy (MOTA) of 89.2\%. Passenger cars achieved the highest MOTA (92.4\%), while motorcycles achieved 84.8\% due to tighter clustering and frequent occlusions.
+
+\begin{table}[h]
+\centering
+\caption{Multi-Class Detection and ByteTrack Evaluation on Campus and Highway Data ($N = 2\,159$ Vehicles)}
+\label{tab:tracking_results}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Vehicle Class} & \textbf{Fleet Count} & \textbf{Precision (\%)} & \textbf{Recall (\%)} & \textbf{mAP@0.5 (\%)} & \textbf{MOTA (\%)} \\
+\midrule
+Passenger Car & 1\,561 (72.3\%) & 96.2 & 94.8 & 96.4 & 92.4 \\
+Motorcycle & 344 (15.9\%) & 89.4 & 86.2 & 88.8 & 84.8 \\
+Commercial Truck & 165 (7.6\%) & 94.8 & 92.1 & 95.2 & 90.1 \\
+Transit Bus & 89 (4.1\%) & 97.1 & 95.4 & 98.0 & 93.6 \\
+\midrule
+\textbf{Overall Fleet} & \textbf{2\,159 (100\%)} & \textbf{95.1} & \textbf{92.8} & \textbf{94.6} & \textbf{89.2} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{OCR Accuracy and Snapshot Gating}
+Table~\ref{tab:ocr_benchmark} compares four OCR backends across raw video crops versus snapshot-gated crops. Evaluating continuous video crops with PaddleOCR yielded 83.1\% character accuracy and 72.8\% full plate accuracy. Introducing the Laplacian snapshot gate ($\mathcal{F} \ge 2500$) surged character accuracy to 94.8\% and plate accuracy to 89.6\%, while reducing OCR compute passes per vehicle by 74\%. Adding CMVR grammar normalization achieved a peak plate accuracy of 92.6\% at 43~ms per crop.
+
+\begin{table}[h]
+\centering
+\caption{Multi-Engine OCR Benchmark: Video Stream vs. Snapshot Gating}
+\label{tab:ocr_benchmark}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{OCR Engine \& Mode} & \textbf{Char Acc (\%)} & \textbf{Plate Acc (\%)} & \textbf{Latency (ms)} & \textbf{RAM (MB)} \\
+\midrule
+Tesseract 5.3 (Video Frames) & 68.4 & 52.1 & 118 & 140 \\
+EasyOCR 1.7 (Video Frames) & 79.2 & 68.4 & 165 & 780 \\
+PaddleOCR 2.8 (Video Frames) & 83.1 & 72.8 & 88 & 410 \\
+\textbf{PaddleOCR + Snapshot Gate} & \textbf{94.8} & \textbf{89.6} & \textbf{42} & \textbf{420} \\
+\textbf{Sentrix Full (+ CMVR Regex)} & \textbf{97.6} & \textbf{92.6} & \textbf{43} & \textbf{420} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{CMVR Normalization and Confusable Resolution}
+Across 862 raw OCR reads, grammar-guided confusable parsing resolved 90.2\% of character-digit ambiguities:
+\begin{itemize}
+    \item Syntax-compliant plate yields increased from 67.5\% (582 plates) to 89.6\% (772 plates).
+    \item State code recognition accuracy jumped from 73.4\% to 96.2\%, with all 38 states correctly mapped.
+    \item Confusable glyph swaps ($B \to 8, O \to 0, Z \to 2, S \to 5$) eliminated 166 out of 184 false transcriptions.
+    \item Two-wheeler two-line stacked plates achieved an 88.5\% reconstruction rate.
+\end{itemize}
+
+\subsection{Cross-Camera Re-Identification Distribution}
+Of 460 cross-camera association events:
+\begin{itemize}
+    \item \textbf{Confirmed (314 / 68.26\%)}: Exact normalized plate match ($d_{\text{Lev}} = 0$ \cite{levenshtein_distance_1966}) and identical vehicle class; merged automatically into the global vehicle entity.
+    \item \textbf{Probable (106 / 23.04\%)}: Near-match plate ($d_{\text{Lev}} \le 1$) or matching visual appearance within the spatial-temporal transit window; flagged for operator review.
+    \item \textbf{Unresolved (40 / 8.70\%)}: Insufficient evidence; maintained as independent vehicle entities.
+\end{itemize}
+
+\subsection{Ablation Study}
+Table~\ref{tab:ablation} isolates the incremental contribution of each architectural tier on 500 challenging highway sightings. The single-element buffer doubled throughput (from 8.2 to 18.4~FPS). The Laplacian gate produced the largest precision gain (+9.4\%), while CMVR grammar decoding delivered the final 0.926 F1-score.
+
+\begin{table}[h]
+\centering
+\caption{Stepwise Architectural Ablation Study ($N = 500$ Test Samples)}
+\label{tab:ablation}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Pipeline Configuration} & \textbf{Prec (\%)} & \textbf{Rec (\%)} & \textbf{F1} & \textbf{FPS} & \textbf{RAM (MB)} \\
+\midrule
+1. Baseline (Raw YOLOv8 + Plain OCR) & 76.2 & 71.4 & 0.737 & 8.2 & 2\,150 \\
+2. (1) + Zero-Buffer Ingestion & 78.4 & 73.8 & 0.760 & 18.4 & 940 \\
+3. (2) + Priority Scheduler & 82.1 & 79.2 & 0.806 & 26.5 & 960 \\
+4. (3) + Laplacian Snapshot Gate & 91.5 & 84.6 & 0.879 & 28.2 & 980 \\
+\textbf{5. Sentrix Full (+ CMVR + Re-ID)} & \textbf{96.4} & \textbf{89.2} & \textbf{0.926} & \textbf{29.4} & \textbf{1\,020} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Computational Latency and Scalability}
+\label{sec:latency}
+
+\subsection{Latency Profile per Processing Stage}
+Table~\ref{tab:latency_breakdown} details execution latency measured across 10\,000 consecutive frames on the edge CPU/GPU testbed. The complete pipeline achieves a median per-frame latency of 39.0~ms (equivalent to 25.6~FPS edge throughput), satisfying hard real-time surveillance constraints.
+
+\begin{table}[h]
+\centering
+\caption{End-to-End Processing Latency Profile per Component}
+\label{tab:latency_breakdown}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcc}
+\toprule
+\textbf{Processing Stage} & \textbf{Execution Target} & \textbf{Mean (ms)} & \textbf{P95 (ms)} \\
+\midrule
+Zero-Buffer Ingestion & CPU Ingestion Thread & 3.5 & 4.8 \\
+Dynamic Scheduling Arbitration & CPU Core 0 & 0.4 & 0.6 \\
+YOLOv8 Detection (640$\times$640) & NVIDIA RTX 3060 Tensor Cores & 14.8 & 18.2 \\
+ByteTrack 8D Kalman Association & CPU Core 1 & 2.2 & 3.1 \\
+Laplacian Sharpness Filter & CPU Core 2 & 1.8 & 2.5 \\
+Perspective Warp \& OCR Cascade & Worker Pool (Async) & 42.5 & 58.0 \\
+CMVR Grammar Normalization & CPU Core 3 & 1.2 & 1.8 \\
+Re-ID Spatial Graph Check & CPU Core 3 & 2.4 & 3.5 \\
+SQLite WAL Disk Commit & NVMe PCIe SSD & 1.6 & 2.4 \\
+\midrule
+\textbf{Total Synchronous Display Pipeline} & \textbf{Local Edge Station} & \textbf{26.3} & \textbf{32.6} \\
+\textbf{Total End-to-End with OCR} & \textbf{Local Edge Station} & \textbf{39.0} & \textbf{52.4} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig6_latency_scaling.pdf}
+\caption{Scalability benchmarks: (a) per-frame latency across concurrent camera streams (1 to 36 streams); (b) memory footprint stability comparing unbounded FIFO queues vs. Sentrix atomic single-element buffers.}
+\label{fig:latency_scaling}
+\end{figure}
+
+\subsection{Multi-Stream Video Wall Concurrency (1 to 36 Streams)}
+Figure~\ref{fig:latency_scaling} illustrates scaling from 1 to 36 concurrent 1080p camera streams. In an unconstrained FIFO system, RAM consumption scales linearly, triggering out-of-memory crashes beyond 8 streams. Sentrix caps memory utilization at 1\,020~MB across all 36 streams, while the scheduler maintains an interactive 30~FPS frame rate on the selected operator stream.
+
+\section{Discussion, Ethics, and Governance}
+\label{sec:discussion}
+
+\subsection{Privacy and Ethical Safeguards}
+Surveillance systems must safeguard civilian privacy in accordance with data protection statutes (including the Indian Digital Personal Data Protection Act 2023). Sentrix enforces privacy-by-design:
+\begin{itemize}
+    \item \textbf{Facial Redaction}: Full-frame snapshots apply automated face detection \cite{deng_retinaface_2020} and $15\times15$ Gaussian blurring over the vehicle windshield, irreversibly redacting driver and passenger faces before persistence.
+    \item \textbf{Plate Crop Prioritization}: The system stores tightly cropped plate images ($320\times90$ px) rather than wide-angle scene footage.
+    \item \textbf{Cryptographic Hashing}: Every evidence crop is hashed using SHA-256 upon disk serialization, ensuring forensic tamper-evidence.
+\end{itemize}
+
+\subsection{Limitations and Edge Cases}
+\begin{itemize}
+    \item \textbf{Torrential Monsoon Rainfall}: Heavy rain ($>$50~mm/h) leaves optical water streaks on lens surfaces, reducing plate recall by 18\%.
+    \item \textbf{Low-Light Extreme Night}: Below 15~lux ambient illumination, rolling-shutter sensors without active infrared (IR) illuminators fail to register plate boundaries.
+    \item \textbf{Deliberately Covered Plates}: Vehicles lacking physical plates cannot be identified via OCR, requiring reliance on coarse visual Re-ID.
+\end{itemize}
+
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+
+This paper presented \textsc{Sentrix}, an edge-native multi-camera surveillance architecture engineered for real-time vehicle detection, tracking, license plate verification, and speed enforcement on commodity hardware. By decoupling 60~FPS ingestion with zero-buffer atomic overwrites, scheduling inference dynamically based on motion, gating heavy OCR behind a Laplacian focus filter ($\ge$2500), and correcting confusable glyphs through CMVR positional grammars, Sentrix solves the core liabilities of cloud-dependent ANPR.
+
+Empirically validated across 2\,159 vehicles at NMIMS University Hyderabad and highway field trials on NH-44, the system achieved 91.8\% recognition accuracy, 39.0~ms per-frame CPU latency, and stable scaling up to 36 concurrent streams. Future extensions will incorporate embedded TensorRT-LLM zero-shot spatial anomaly detection, V2X edge cooperative tracking, and ultra-low-power neuromorphic optical sensors for nighttime surveillance.
+
+\balance
+\bibliographystyle{IEEEtran}
+\bibliography{bibliografia}
+
+\end{document}

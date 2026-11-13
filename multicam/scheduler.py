@@ -32,7 +32,7 @@ class _CameraSlot:
 
 
 class InferenceScheduler:
-    PRIORITY_INTERVAL = 0.10        # seconds between passes for the selected camera
+    PRIORITY_INTERVAL = 0.033        # seconds between passes for the selected camera (supports up to 30 FPS)
     PRIORITY_WEIGHT = 3.0
 
     def __init__(self, clock: Callable[[], float] = time.time):
@@ -57,9 +57,10 @@ class InferenceScheduler:
                     self._slots[camera_id] = _CameraSlot(interval=max(0.02, interval))
 
     def _effective_interval(self, camera_id: str, slot: _CameraSlot) -> float:
-        if camera_id == self.priority_camera:
+        is_priority = (camera_id == self.priority_camera) or (self.priority_camera is None and len(self._slots) == 1)
+        if is_priority:
             return min(slot.interval, self.PRIORITY_INTERVAL)
-        return slot.interval * self.load_factor
+        return slot.interval * min(2.0, self.load_factor)
 
     def effective_interval(self, camera_id: str) -> float:
         with self._lock:
@@ -75,7 +76,8 @@ class InferenceScheduler:
             if frame_seq(camera_id) == slot.last_seq:
                 continue                                    # nothing new to look at
             urgency = (now - slot.last_run) / self._effective_interval(camera_id, slot)
-            if camera_id == self.priority_camera:
+            is_priority = (camera_id == self.priority_camera) or (self.priority_camera is None and len(slots) == 1)
+            if is_priority:
                 urgency *= self.PRIORITY_WEIGHT
             if urgency >= best_urgency:
                 best, best_urgency = camera_id, urgency
@@ -159,7 +161,7 @@ class ResourceMonitor:
         # does not free memory, so memory pressure is reported (see recommended_max_cameras)
         # rather than used to slow detection down.
         if self.cpu_percent > 90.0:
-            self.load_factor = min(4.0, self.load_factor * 1.5)
+            self.load_factor = min(2.0, self.load_factor * 1.2)
         elif self.cpu_percent < 75.0:
             self.load_factor = max(1.0, self.load_factor / 1.25)
         return self.load_factor

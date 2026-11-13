@@ -327,12 +327,12 @@ const accessible = async (label) => equal(await page.eval(A11Y), [], `${label}: 
 const scenarios = [];
 const scenario = (name, run) => scenarios.push({ name, run });
 
-scenario('navigation: seven sections, no page reloads, back button', async () => {
+scenario('navigation: eight sections, no page reloads, back button', async () => {
   await open();
   await page.waitFor(`${VIEW('overview')} && document.querySelector('#kpiTotal').textContent.trim() === '43'`, 'the overview figures');
-  equal(await page.count('.nav a'), 7, 'navigation entries');
+  equal(await page.count('.nav a'), 8, 'navigation entries');
   await page.eval('window.__marker = 42');
-  const sections = [['cameras', 'Live Cameras'], ['records', 'Vehicle Records'], ['history', 'Vehicle History'],
+  const sections = [['cameras', 'Live Cameras'], ['map', 'Site Map'], ['records', 'Vehicle Records'], ['history', 'Vehicle History'],
     ['analytics', 'Analytics'], ['watchlist', 'Watchlist & Alerts'], ['settings', 'Cameras & System'], ['overview', 'Overview']];
   for (const [route, title] of sections) {
     await page.click(`.nav a[data-route="${route}"]`);
@@ -651,7 +651,7 @@ scenario('server unreachable: offline state, cached app shell, recovery', async 
   equal(await page.count('#recentTable tbody tr'), 12, 'figures already on screen stay (marked as possibly out of date)');
   await page.reload();
   await page.waitFor(`window.Sentrix && window.Sentrix.router.current === 'overview'`, 'the app shell loading from the cache', 20000);
-  equal(await page.count('.nav a'), 7, 'navigation is available offline');
+  equal(await page.count('.nav a'), 8, 'navigation is available offline');
   await page.waitFor(`document.querySelector('#recentState').textContent.includes('No connection')`, 'the page saying it has no connection', 20000);
   equal(await page.count('#recentTable tbody tr'), 0, 'no stale records are shown after a reload');
   await page.shot('desktop-offline');

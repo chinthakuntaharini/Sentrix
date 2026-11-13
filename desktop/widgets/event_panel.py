@@ -33,6 +33,7 @@ EVENT_LABELS = {
     "possible_match": "Possible match",
     "association_reviewed": "Match reviewed",
     "watchlist_hit": "WATCHLIST HIT",
+    "speed_alarm": "SPEED ALARM",
     "camera_online": "Camera online",
     "camera_offline": "Camera offline",
     "camera_disconnected": "Camera disconnected",
@@ -44,7 +45,7 @@ _FILTERS = [("All events", None), ("Vehicles", "observation"), ("Plates", "plate
             ("Cameras", "camera"), ("Errors", "system")]
 # Tints by meaning: alert/error, needs attention, movement, recovery.
 _ROW_COLOURS = {
-    "watchlist_hit": QColor(theme.ROW_DANGER),
+    "watchlist_hit": QColor(theme.ROW_DANGER), "speed_alarm": QColor(theme.ROW_DANGER),
     "entry": QColor(theme.ROW_INFO), "exit": QColor(theme.ROW_INFO), "zone_crossing": QColor(theme.ROW_INFO),
     "possible_match": QColor(theme.ROW_WARNING), "low_confidence_plate": QColor(theme.ROW_WARNING),
     "plate_revised": QColor(theme.ROW_WARNING),
@@ -179,7 +180,7 @@ class EventPanel(QWidget):
             item = QTableWidgetItem(str(value))
             if col == 0:
                 item.setData(Qt.ItemDataRole.UserRole, vehicle_id)
-            if col == 2 and event_type in ("entry", "exit", "watchlist_hit"):
+            if col == 2 and event_type in ("entry", "exit", "watchlist_hit", "speed_alarm"):
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)

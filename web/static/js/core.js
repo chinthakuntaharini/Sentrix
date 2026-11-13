@@ -318,7 +318,7 @@
   S.ApiError.prototype = Object.create(Error.prototype);
 
   var DEMO_PATHS = ['/api/overview', '/api/records', '/api/history', '/api/live-feed', '/api/analytics',
-    '/api/known-vehicles', '/api/watchlist', '/api/vehicle/'];
+    '/api/known-vehicles', '/api/watchlist', '/api/vehicle/', '/api/map/'];
   var TZ_PATHS = ['/api/overview', '/api/analytics'];
 
   function startsWithAny(path, list) {

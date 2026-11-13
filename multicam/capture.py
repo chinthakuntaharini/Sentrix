@@ -102,7 +102,7 @@ class CameraStream:
     """Background reader for one camera source."""
 
     def __init__(self, camera_id: str, source: Union[int, str], name: str = "",
-                 fps_limit: int = 15, max_width: int = 1280,
+                 fps_limit: int = 15, max_width: int = 1920,
                  capture_factory: Optional[Callable[[Any], Any]] = None,
                  on_status: Optional[Callable[[str, str, str], None]] = None,
                  loop_files: bool = True,
@@ -199,6 +199,14 @@ class CameraStream:
             if cap is None or not cap.isOpened():
                 self._release(cap)
                 return False
+            if self._is_file:
+                try:
+                    import cv2
+                    fps = float(cap.get(cv2.CAP_PROP_FPS))
+                    if 1.0 <= fps <= 120.0:
+                        self.fps_limit = max(self.fps_limit, int(round(fps)))
+                except Exception:
+                    pass
             ok, frame = cap.read()
             if not ok or frame is None:
                 self._release(cap)
@@ -224,7 +232,7 @@ class CameraStream:
             import cv2
             scale = self.max_width / float(frame.shape[1])
             frame = cv2.resize(frame, (self.max_width, max(1, int(frame.shape[0] * scale))),
-                               interpolation=cv2.INTER_AREA)
+                               interpolation=cv2.INTER_LINEAR)
         now = time.time()
         with self._lock:
             self._frame = frame
@@ -302,28 +310,48 @@ class CameraStream:
         publish_interval = 1.0 / self.fps_limit
         native_interval = self._native_interval()
         last_publish = 0.0
+
+        if self._is_file:
+            next_frame_time = time.perf_counter() + (native_interval or 0.033)
+            while not self._stop.is_set():
+                try:
+                    ok, frame = self._cap.read()
+                    if not ok or frame is None:
+                        if self.loop_files:
+                            import cv2
+                            self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                            ok, frame = self._cap.read()
+                            if not ok or frame is None:
+                                return "finished"
+                        else:
+                            return "finished"
+                    self._publish(frame)
+                except Exception as e:
+                    return f"Capture error: {redact_text(e)}"
+
+                if native_interval:
+                    now = time.perf_counter()
+                    remaining = next_frame_time - now
+                    if remaining > 0.001:
+                        if self._stop.wait(remaining):
+                            break
+                    elif remaining < -0.1:
+                        next_frame_time = now
+                    next_frame_time += native_interval
+            return "stopped"
+
         while not self._stop.is_set():
             loop_start = time.perf_counter()
             try:
                 # grab() every frame keeps live streams from buffering stale video;
                 # the (expensive) decode in retrieve() only happens at fps_limit.
                 if not self._grab():
-                    if self._is_file:
-                        if not self.loop_files:
-                            return "finished"
-                        import cv2
-                        self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                        continue
                     return "Stream stopped delivering frames"
                 now = time.perf_counter()
                 if now - last_publish >= publish_interval:
                     ok, frame = self._retrieve()
                     if not ok or frame is None:
-                        if self._is_file and self.loop_files:
-                            import cv2
-                            self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                            continue
-                        return "finished" if self._is_file else "Stream stopped delivering frames"
+                        return "Stream stopped delivering frames"
                     self._publish(frame)
                     last_publish = now
                 elif not native_interval and self._stop.wait(0.002):

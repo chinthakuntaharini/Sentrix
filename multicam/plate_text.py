@@ -36,6 +36,9 @@ FORMAT_INVALID = "invalid"
 
 _RE_STANDARD = re.compile(r"^([A-Z]{2})(\d{1,2})([A-Z]{0,3})(\d{4})$")
 _RE_BHARAT = re.compile(r"^(\d{2})(BH)(\d{4})([A-Z]{1,2})$")
+_RE_EMBEDDED_INDIAN = re.compile(r"(?:^|[^A-Z])([A-Z]{2}\d{1,2}[A-Z]{0,3}\d{4})(?!\d)")
+_RE_EMBEDDED_BHARAT = re.compile(r"(\d{2}BH\d{4}[A-Z]{1,2})")
+_RE_INVERTED_INDIAN = re.compile(r"^([A-Z]{0,3}\d{4})([A-Z]{2}\d{1,2})$")
 
 # Pairs OCR engines commonly confuse. letter -> digit and digit -> letter.
 LETTER_TO_DIGIT = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2",
@@ -44,7 +47,7 @@ DIGIT_TO_LETTER = {"0": "O", "1": "I", "2": "Z", "5": "S", "6": "G", "8": "B", "
 _CONFUSABLE = {frozenset(p) for p in (
     "O0", "Q0", "D0", "I1", "L1", "Z2", "S5", "G6", "T7", "B8", "A4", "OQ", "OD", "IL", "UV", "MN", "8S",
     # Seen on Indian HSRP plates in Sentrix's own history: TG read as TC / IG / 1G, KA..MN as HN.
-    "CG", "IT", "1T", "HN", "HM",
+    "CG", "IT", "1T", "HN", "HM", "TC", "IG", "1G", "1S",
 )}
 # When a layout needs a character of the other kind, these are tried in this order.
 # Series letters never use I or O on Indian registrations, so 0 -> D and 1 -> L come first there.
@@ -64,6 +67,28 @@ def normalize_plate(text: Optional[str]) -> str:
     # The blue "IND" strip on HSRP plates is often read as part of the number.
     if norm.startswith("IND") and len(norm) >= 11:
         norm = norm[3:]
+    elif (norm.startswith("I") or norm.startswith("1")) and len(norm) in (10, 11) and norm[1:3] in INDIAN_STATE_CODES:
+        norm = norm[1:]
+    # Inverted two-line plate (e.g. bottom line read first: AQ3468AP22 -> AP22AQ3468)
+    m_inv = _RE_INVERTED_INDIAN.match(norm)
+    if m_inv and m_inv.group(2)[:2] in INDIAN_STATE_CODES:
+        norm = m_inv.group(2) + m_inv.group(1)
+    # Strip stray single leading/trailing char if 11 chars and inner 10 chars is an Indian plate
+    if len(norm) == 11 and (norm[-1].isdigit() or norm[-1] in "I13"):
+        core = norm[:-1]
+        if core[:2] in INDIAN_STATE_CODES and (classify_format(core) == FORMAT_INDIAN or core[-4:].isdigit()):
+            norm = core
+    elif len(norm) == 11 and (norm[0].isdigit() or norm[0] in "I1"):
+        core = norm[1:]
+        if core[:2] in INDIAN_STATE_CODES and (classify_format(core) == FORMAT_INDIAN or core[-4:].isdigit()):
+            norm = core
+    # If the text has stray prefix/suffix noise (e.g. 1TG01Z0010, TG34T0817HD) around a valid Indian or Bharat plate
+    m_ind = _RE_EMBEDDED_INDIAN.search(norm)
+    if m_ind and m_ind.group(1)[:2] in INDIAN_STATE_CODES and len(m_ind.group(1)) >= 8:
+        return m_ind.group(1)
+    m_bh = _RE_EMBEDDED_BHARAT.search(norm)
+    if m_bh:
+        return m_bh.group(1)
     return norm
 
 
@@ -214,7 +239,7 @@ def _decode_layout(tables: Sequence[Dict[str, float]], layout: str) -> Optional[
     return "".join(chars), total, swaps
 
 
-def _decode_indian(tables: Sequence[Dict[str, float]], max_swaps: int = 2) -> Optional[Tuple[str, int]]:
+def _decode_indian(tables: Sequence[Dict[str, float]], max_swaps: int = 3) -> Optional[Tuple[str, int]]:
     """The best-supported valid Indian reading of the vote tables: (text, swaps), else None."""
     best = None
     for layout in _layouts(len(tables)):
@@ -229,7 +254,7 @@ def _decode_indian(tables: Sequence[Dict[str, float]], max_swaps: int = 2) -> Op
     return (best[0], best[2]) if best else None
 
 
-def _fit_indian_format(text: str, max_swaps: int = 2) -> Optional[str]:
+def _fit_indian_format(text: str, max_swaps: int = 3) -> Optional[str]:
     """Try confusable swaps that make one reading a valid Indian plate, else None."""
     decoded = _decode_indian([{c: 1.0} for c in text], max_swaps)
     if decoded is None or decoded[1] == 0:
@@ -314,10 +339,10 @@ class PlateAggregator:
         plate, or a sticker) must not out-vote complete readings of the plate.
         """
         if classify_format(norm) in (FORMAT_INDIAN, FORMAT_BHARAT):
-            return 1.0
+            return 3.5
         if 7 <= len(norm) <= 11:
-            return 0.8 if _fit_indian_format(norm) else 0.6
-        return 0.3
+            return 3.0 if _fit_indian_format(norm) else 1.2
+        return 0.15
 
     def _decode_length(self, length: int) -> Tuple[str, str, bool, List[Tuple[str, float, PlateReading]]]:
         """Vote on the plate assuming it has `length` characters: (text, format, corrected, aligned)."""
@@ -355,7 +380,7 @@ class PlateAggregator:
         corrected = False
         fmt = classify_format(text)
         if fmt not in (FORMAT_INDIAN, FORMAT_BHARAT) or _series_uses_i_or_o(text):
-            decoded = _decode_indian(tabs)
+            decoded = _decode_indian(tabs, max_swaps=3)
             if decoded:
                 text, swaps = decoded
                 fmt, corrected = classify_format(text), swaps > 0
@@ -422,11 +447,17 @@ class PlateAggregator:
             confidence *= 0.5
         confidence = round(min(0.99, max(0.0, confidence)), 4)
 
+        single_ok = (
+            len(agreeing) == 1
+            and fmt in (FORMAT_INDIAN, FORMAT_BHARAT)
+            and (agreeing[0][0].confidence >= 0.70 or (not corrected and agreeing[0][0].confidence >= 0.65))
+        )
         reliable = (
             fmt != FORMAT_INVALID
-            and confidence >= self.reliable_confidence
-            and (len(agreeing) >= 2 or (len(agreeing) == 1 and agreeing[0][0].confidence >= 0.85
-                                        and fmt in (FORMAT_INDIAN, FORMAT_BHARAT)))
+            and (
+                (confidence >= self.reliable_confidence and (len(agreeing) >= 2 or single_ok or (len(agreeing) == 1 and agreeing[0][0].confidence >= 0.85)))
+                or (fmt in (FORMAT_INDIAN, FORMAT_BHARAT) and len(agreeing) >= 2 and confidence >= 0.50)
+            )
         )
         return PlateConsensus(text_norm=text, display=format_display(text), confidence=confidence,
                               format=fmt, readings=len(self.readings), agreeing=len(agreeing),

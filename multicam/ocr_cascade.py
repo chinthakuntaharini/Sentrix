@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from multicam.plate_image import enhance_plate, prepare_plate, snapshot_variants
-from multicam.plate_text import FORMAT_BHARAT, FORMAT_INDIAN, classify_format, normalize_plate
+from multicam.plate_text import FORMAT_BHARAT, FORMAT_INDIAN, FORMAT_INVALID, classify_format, normalize_plate
 
 logger = logging.getLogger(__name__)
 
@@ -145,15 +145,36 @@ class OCRCascade:
         """Run the cascade on one plate candidate crop."""
         if plate_crop is None or plate_crop.size == 0:
             return []
+        h, w = plate_crop.shape[:2]
+        if max(h, w) > 480:
+            import cv2
+            scale = 480.0 / float(max(h, w))
+            plate_crop = cv2.resize(plate_crop, (max(1, int(w * scale)), max(1, int(h * scale))),
+                                    interpolation=cv2.INTER_LINEAR)
         results: List[OCRResult] = self._run_recognizers(plate_crop)
 
         if not self._strong(results, self.STRONG_RECOGNISER):
             prepared, method = prepare_plate(plate_crop)
             primary = self._run_primary(prepared)
-            if primary is None and method != "none":
-                # The geometric correction may have hurt; retry on the plain enhanced crop.
-                primary = self._run_primary(enhance_plate(plate_crop))
-            if primary:
+            easy = getattr(self.primary, "reader", None)
+            if easy is not None and hasattr(easy, "readtext"):
+                if primary is None or primary.confidence < 0.60:
+                    raw_primary = self._run_primary(plate_crop)
+                    if raw_primary:
+                        if primary is None or raw_primary.confidence > primary.confidence:
+                            primary = raw_primary
+                        elif raw_primary.text_raw != primary.text_raw:
+                            results.append(raw_primary)
+                if primary is None or primary.confidence < 0.60:
+                    # The geometric correction may have hurt or text touches border; retry on padded enhanced crop.
+                    from multicam.plate_image import pad_plate
+                    alt = self._run_primary(pad_plate(enhance_plate(plate_crop, target_height=96, max_width=640), fraction=0.2))
+                    if alt:
+                        if primary is None or alt.confidence > primary.confidence:
+                            primary = alt
+                        elif alt.text_raw != primary.text_raw:
+                            results.append(alt)
+            if primary and primary not in results:
                 results.append(primary)
         else:
             prepared = plate_crop
@@ -195,13 +216,21 @@ class OCRCascade:
         """
         if plate_crop is None or plate_crop.size == 0:
             return []
+        h, w = plate_crop.shape[:2]
+        if max(h, w) > 480:
+            import cv2
+            scale = 480.0 / float(max(h, w))
+            plate_crop = cv2.resize(plate_crop, (max(1, int(w * scale)), max(1, int(h * scale))),
+                                    interpolation=cv2.INTER_LINEAR)
         results: List[OCRResult] = []
         variants = snapshot_variants(plate_crop)
         for _name, image in variants:
             results.extend(self._run_recognizers(image))
-        # EasyOCR is slower: the two preparations (and threshold sets) that complement each other.
+        if self._strong(results, self.STRONG_RECOGNISER):
+            return results
+        # EasyOCR is slower: run on enhanced plate variant first, and stop if a clear plate is read.
         easy = getattr(self.primary, "reader", None)
-        for (_name, image), tuned in ((variants[1], True), (variants[2], False)):
+        for (_name, image), tuned in ((variants[1], False), (variants[2], False)):
             if easy is not None and hasattr(easy, "readtext"):
                 self._count("EasyOCR")
                 try:
@@ -213,6 +242,15 @@ class OCRCascade:
                 res = self._run_primary(image)
             if res:
                 results.append(res)
+                if res.confidence >= 0.60 or self._strong(results, 0.55):
+                    break
+        if not results and easy is not None and hasattr(easy, "readtext"):
+            try:
+                res = self._read_easyocr_raw(easy, variants[1][1], tuned=True)
+                if res:
+                    results.append(res)
+            except Exception:
+                pass
         if not self._strong(results, self.STRONG_RECOGNISER):
             self._escalate(variants[1][1], results, allow_cloud)
         return results
@@ -271,7 +309,11 @@ class OCRCascade:
         try:
             easy = getattr(reader, "reader", None)
             if easy is not None and hasattr(easy, "readtext"):
-                return self._read_easyocr_raw(easy, image)
+                res = self._read_easyocr_raw(easy, image, tuned=False)
+                if res and (res.confidence >= 0.50 or classify_format(normalize_plate(res.text_raw)) != FORMAT_INVALID):
+                    return res
+                res_tuned = self._read_easyocr_raw(easy, image, tuned=True)
+                return res_tuned if res_tuned and (not res or res_tuned.confidence > res.confidence) else res
             # Reader without raw access (e.g. a test double): use its public API.
             text, conf = reader.extract_with_confidence(image)
             if text:
@@ -286,6 +328,8 @@ class OCRCascade:
         # out of the text box more often. On plates neither is better every time.
         options = dict(contrast_ths=0.1, adjust_contrast=0.5, text_threshold=0.35, low_text=0.25) if tuned else {}
         detections = easy.readtext(image, detail=1, paragraph=False, allowlist=_ALLOWLIST, **options)
+        if not detections:
+            detections = easy.readtext(image, detail=1, paragraph=False, **options)
         parts = []
         for box, text, conf in detections:
             cleaned = re.sub(r"[^A-Z0-9]", "", str(text).upper())

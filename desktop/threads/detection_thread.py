@@ -534,6 +534,21 @@ class DetectionThread(QThread):
                 except Exception:
                     pass
 
+            if best_cand_text and best_cand_conf >= 0.45:
+                self._ocr_cache[cache_key] = (best_cand_text, best_cand_conf, "EasyOCR")
+                return best_cand_text, best_cand_conf, "EasyOCR"
+
+            # Multi-Path Plate Extractor fallback
+            try:
+                from ocr.multi_path_plate_extractor import get_multi_path_extractor
+                extractor = get_multi_path_extractor(ocr_reader=self.ocr_reader, plate_locator=self.plate_detector)
+                p_disp, p_norm, p_conf, p_method = extractor.extract(crop)
+                if p_disp and p_norm and p_conf >= 0.35:
+                    self._ocr_cache[cache_key] = (p_disp, p_conf, f"MultiPath ({p_method})")
+                    return p_disp, p_conf, f"MultiPath ({p_method})"
+            except Exception as mp_err:
+                logger.debug(f"MultiPath fallback error: {mp_err}")
+
             if best_cand_text and best_cand_conf >= 0.20:
                 self._ocr_cache[cache_key] = (best_cand_text, best_cand_conf, "EasyOCR")
                 return best_cand_text, best_cand_conf, "EasyOCR"

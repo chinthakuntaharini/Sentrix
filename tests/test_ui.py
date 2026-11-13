@@ -14,6 +14,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# On Windows, PyTorch's c10.dll must be loaded before Qt sets up its own DLL directory isolation
+try:
+    import torch
+except Exception:
+    pass
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QPoint, Qt                      # noqa: E402

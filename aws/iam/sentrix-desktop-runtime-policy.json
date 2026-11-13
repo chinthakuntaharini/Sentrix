@@ -1,0 +1,49 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SentrixTablesReadWrite",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:DescribeTable",
+        "dynamodb:GetItem",
+        "dynamodb:BatchGetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:BatchWriteItem",
+        "dynamodb:ConditionCheckItem",
+        "dynamodb:Query",
+        "dynamodb:Scan"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/Sentrix-*",
+        "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/Sentrix-*/index/*",
+        "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/sentrix-vehicles",
+        "arn:aws:dynamodb:us-east-1:ACCOUNT_ID:table/sentrix-vehicles/index/*"
+      ]
+    },
+    {
+      "Sid": "SentrixListTables",
+      "Effect": "Allow",
+      "Action": "dynamodb:ListTables",
+      "Resource": "*"
+    },
+    {
+      "Sid": "SentrixEvidenceBucket",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::sentrix-vehicle-captures"
+    },
+    {
+      "Sid": "SentrixEvidenceObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::sentrix-vehicle-captures/*"
+    }
+  ]
+}

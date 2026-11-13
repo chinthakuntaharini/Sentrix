@@ -320,6 +320,15 @@ class SettingsDialog(QDialog):
         retention_row.addWidget(self.retention_mb_spin)
         f.addRow("Keep snapshots for:", retention_row)
 
+        self.speed_limit_spin = QDoubleSpinBox()
+        self.speed_limit_spin.setRange(1, 300)
+        self.speed_limit_spin.setDecimals(0)
+        self.speed_limit_spin.setSuffix(" km/h")
+        self.speed_limit_spin.setToolTip(
+            "Site Map: a vehicle seen at two connected camera points sooner than this speed allows "
+            "raises a speed alarm (e.g. 1 km at 20 km/h needs at least 3 minutes)")
+        f.addRow("Speed alarm limit:", self.speed_limit_spin)
+
         self.web_bridge_check = QCheckBox("Let the web dashboard on this computer show camera status and previews")
         self.web_bridge_check.setToolTip(
             "Opens a connection on this computer only (127.0.0.1), protected by a random token. "
@@ -441,7 +450,17 @@ class SettingsDialog(QDialog):
     # Load & Collect Values
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _site_map_store():
+        from desktop.settings import get_settings_path
+        from multicam.site_map import SiteMapStore
+        return SiteMapStore(get_settings_path().parent)
+
     def _load_values(self):
+        try:
+            self.speed_limit_spin.setValue(float(self._site_map_store().load()["settings"]["speed_limit_kmh"]))
+        except Exception as e:
+            logger.warning(f"Could not read the speed limit: {e}")
         s = self.settings
 
         # Database
@@ -576,6 +595,13 @@ class SettingsDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _on_save(self):
+        try:
+            store = self._site_map_store()
+            if abs(float(store.load()["settings"]["speed_limit_kmh"]) - self.speed_limit_spin.value()) > 1e-6:
+                store.update_settings({"speed_limit_kmh": self.speed_limit_spin.value()})
+        except Exception as e:
+            QMessageBox.critical(self, "Save Error", f"The speed limit could not be saved: {e}")
+            return
         updated = self._collect_values()
         if save_settings(updated):
             self.settings = updated

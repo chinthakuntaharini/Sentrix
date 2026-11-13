@@ -66,13 +66,44 @@ def draw_overlays(image, overlay: Optional[Dict[str, Any]], scale: float) -> Non
         x1, y1, x2, y2 = (int(round(v * scale)) for v in item["bbox"])
         if item.get("watchlist_hit"):
             colour = _COLOUR_WATCHLIST
-        elif item.get("plate_reliable"):
-            colour = _COLOUR_PLATE
         elif item.get("state") == "probable":
             colour = _COLOUR_PROBABLE
         else:
-            colour = _COLOUR_VEHICLE
-        cv2.rectangle(image, (x1, y1), (x2, y2), colour, 2)
+            colour = (0, 255, 64)       # Neon green
+
+        # Subtle rectangle + corner reticles (from reference video)
+        cv2.rectangle(image, (x1, y1), (x2, y2), colour, 1, cv2.LINE_AA)
+        corner_len = min(20, max(6, (x2 - x1) // 4, (y2 - y1) // 4))
+        cv2.line(image, (x1, y1), (x1 + corner_len, y1), colour, 2, cv2.LINE_AA)
+        cv2.line(image, (x1, y1), (x1, y1 + corner_len), colour, 2, cv2.LINE_AA)
+        cv2.line(image, (x2, y1), (x2 - corner_len, y1), colour, 2, cv2.LINE_AA)
+        cv2.line(image, (x2, y1), (x2, y1 + corner_len), colour, 2, cv2.LINE_AA)
+        cv2.line(image, (x1, y2), (x1 + corner_len, y2), colour, 2, cv2.LINE_AA)
+        cv2.line(image, (x1, y2), (x1, y2 - corner_len), colour, 2, cv2.LINE_AA)
+        cv2.line(image, (x2, y2), (x2 - corner_len, y2), colour, 2, cv2.LINE_AA)
+        cv2.line(image, (x2, y2), (x2, y2 - corner_len), colour, 2, cv2.LINE_AA)
+
+        plate_crop = item.get("plate_crop")
+        if plate_crop is not None and hasattr(plate_crop, "shape") and plate_crop.size > 0:
+            pch, pcw = plate_crop.shape[:2]
+            ar = pcw / max(1.0, float(pch))
+            popup_w = min(max(90, int((x2 - x1) * 0.75)), 240)
+            popup_h = max(26, min(75, int(popup_w / max(1.5, ar))))
+            popup_x1 = max(4, min(width - popup_w - 4, (x1 + x2) // 2 - popup_w // 2))
+            popup_y1 = y1 - popup_h - 8
+            if popup_y1 < 4:
+                popup_y1 = min(height - popup_h - 4, y2 + 6)
+            popup_x2 = popup_x1 + popup_w
+            popup_y2 = popup_y1 + popup_h
+
+            cv2.rectangle(image, (popup_x1, popup_y1), (popup_x2, popup_y2), (255, 255, 255), 2, cv2.LINE_AA)
+            try:
+                inner_w, inner_h = popup_x2 - popup_x1 - 4, popup_y2 - popup_y1 - 4
+                if inner_w > 0 and inner_h > 0:
+                    scaled_crop = cv2.resize(plate_crop, (inner_w, inner_h), interpolation=cv2.INTER_LINEAR)
+                    image[popup_y1 + 2:popup_y2 - 2, popup_x1 + 2:popup_x2 - 2] = scaled_crop
+            except Exception:
+                pass
 
         plate = item.get("plate") or ""
         if plate and not item.get("plate_reliable"):

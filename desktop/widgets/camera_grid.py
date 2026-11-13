@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QAction, QColor, QFont, QFontMetrics, QImage, QKeySequence, QPainter, QPainterPath,
                          QPen, QPixmap, QShortcut)
 from PyQt6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QPushButton,
@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 GRID_LAYOUTS = (2, 4, 6)                 # tiles per side -> 4, 16, 36 tiles
 MAX_TILES = GRID_LAYOUTS[-1] ** 2
-_REFRESH_MS = {2: 50, 4: 80, 6: 125}     # preview refresh per layout
+_REFRESH_MS = {2: 33, 4: 66, 6: 100}     # preview refresh per layout (33ms = 30 FPS for 2x2)
 _SINGLE_REFRESH_MS = 33
 _WALL_GAP = 8                            # space between tiles and around the wall
 
@@ -79,6 +79,7 @@ class CameraTile(QWidget):
         self._status_key: tuple = ()
         self._pixmap_for_size = (0, 0)
         self._hover_control: Optional[str] = None
+        self._crop_cache: Dict[int, QImage] = {}
         self.setMinimumSize(96, 60)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
@@ -135,8 +136,7 @@ class CameraTile(QWidget):
         fh, fw = frame.shape[:2]
         scale = min(target_w / fw, target_h / fh)
         out_w, out_h = max(1, int(fw * scale)), max(1, int(fh * scale))
-        # Downscale before converting: the tile never needs more pixels than it shows.
-        interpolation = cv2.INTER_AREA if scale < 0.5 else cv2.INTER_LINEAR
+        interpolation = cv2.INTER_LINEAR
         small = cv2.resize(frame, (out_w, out_h), interpolation=interpolation)
         rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
         image = QImage(rgb.data, out_w, out_h, out_w * 3, QImage.Format.Format_RGB888).copy()
@@ -424,34 +424,131 @@ class CameraTile(QWidget):
             box = QRectF(rect.left() + x1 * sx, rect.top() + y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy)
             if item.get("watchlist_hit"):
                 colour = _BOX_WATCHLIST
-            elif item.get("plate_reliable"):
-                colour = _BOX_PLATE
             elif item.get("state") == "probable":
                 colour = _BOX_PROBABLE
             else:
-                colour = _BOX_VEHICLE
-            painter.setPen(QPen(colour, 2))
+                colour = QColor(0, 255, 64)       # Vibrant neon green matching reference video
+
+            # 1. Subtle full bounding box outline
+            painter.setPen(QPen(QColor(colour.red(), colour.green(), colour.blue(), 120), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(box)
+
+            # 2. Bright neon corner accents (reticle style from reference video)
+            corner_len = max(6.0, min(24.0, min(box.width(), box.height()) * 0.22))
+            pen_thick = 2 if compact else 3
+            painter.setPen(QPen(colour, pen_thick))
+            # Top-left
+            painter.drawLine(QPointF(box.left(), box.top()), QPointF(box.left() + corner_len, box.top()))
+            painter.drawLine(QPointF(box.left(), box.top()), QPointF(box.left(), box.top() + corner_len))
+            # Top-right
+            painter.drawLine(QPointF(box.right(), box.top()), QPointF(box.right() - corner_len, box.top()))
+            painter.drawLine(QPointF(box.right(), box.top()), QPointF(box.right(), box.top() + corner_len))
+            # Bottom-left
+            painter.drawLine(QPointF(box.left(), box.bottom()), QPointF(box.left() + corner_len, box.bottom()))
+            painter.drawLine(QPointF(box.left(), box.bottom()), QPointF(box.left(), box.bottom() - corner_len))
+            # Bottom-right
+            painter.drawLine(QPointF(box.right(), box.bottom()), QPointF(box.right() - corner_len, box.bottom()))
+            painter.drawLine(QPointF(box.right(), box.bottom()), QPointF(box.right(), box.bottom() - corner_len))
+
             if self.overlay_mode != "boxes":
                 continue
 
             plate = item.get("plate") or ""
             if plate and not item.get("plate_reliable"):
                 plate += " ?"                       # read, but not confirmed
+
             if compact:
                 label = plate
-            else:
-                label = f"#{item['track_id']} {str(item.get('vehicle_type', '')).upper()}"
-                if plate:
-                    label += f" | {plate}"
-            if not label:
+                if label:
+                    text_w, text_h = metrics.horizontalAdvance(label) + 8, metrics.height() + 2
+                    badge = QRectF(box.left(), max(rect.top(), box.top() - text_h), text_w, text_h)
+                    painter.fillRect(badge, QColor(colour.red() // 2, colour.green() // 2, colour.blue() // 2, 220))
+                    painter.setPen(QColor("#ffffff"))
+                    painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
                 continue
-            text_w, text_h = metrics.horizontalAdvance(label) + 8, metrics.height() + 2
-            badge = QRectF(box.left(), max(rect.top(), box.top() - text_h), text_w, text_h)
-            painter.fillRect(badge, QColor(colour.red() // 2, colour.green() // 2, colour.blue() // 2, 220))
-            painter.setPen(QColor("#ffffff"))
-            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
+
+            plate_crop = item.get("plate_crop")
+            # 3. Floating Popup Plate Crop with Solid White Border directly above vehicle
+            if plate_crop is not None and isinstance(plate_crop, np.ndarray) and plate_crop.size > 0:
+                pch, pcw = plate_crop.shape[:2]
+                ar = pcw / max(1.0, float(pch))
+                popup_w = min(max(100.0, box.width() * 0.75), 260.0 if not compact else 150.0)
+                popup_h = max(28.0, min(80.0, popup_w / max(1.5, ar)))
+
+                popup_x = box.center().x() - popup_w / 2.0
+                popup_y = box.top() - popup_h - 10.0
+                # Clamp within visible tile body
+                popup_x = max(rect.left() + 2.0, min(rect.right() - popup_w - 2.0, popup_x))
+                if popup_y < rect.top() + 2.0:
+                    popup_y = min(rect.bottom() - popup_h - 2.0, box.bottom() + 8.0)
+
+                popup_rect = QRectF(popup_x, popup_y, popup_w, popup_h)
+
+                # Solid white rectangular border with dark background
+                painter.setPen(QPen(QColor(255, 255, 255), 3))
+                painter.setBrush(QColor(10, 10, 10, 240))
+                painter.drawRect(popup_rect)
+
+                # Draw plate crop image inside white border (cached for zero-copy UI painting)
+                try:
+                    crop_key = id(plate_crop)
+                    plate_qimg = self._crop_cache.get(crop_key)
+                    if plate_qimg is None or plate_qimg.width() != pcw or plate_qimg.height() != pch:
+                        rgb_crop = cv2.cvtColor(plate_crop, cv2.COLOR_BGR2RGB)
+                        plate_qimg = QImage(rgb_crop.data, pcw, pch, pcw * 3, QImage.Format.Format_RGB888).copy()
+                        if len(self._crop_cache) > 40:
+                            self._crop_cache.clear()
+                        self._crop_cache[crop_key] = plate_qimg
+                    inner_rect = popup_rect.adjusted(2, 2, -2, -2)
+                    painter.drawImage(inner_rect.toRect(), plate_qimg)
+                except Exception as img_err:
+                    logger.debug(f"Error drawing plate crop: {img_err}")
+
+                # If plate text is detected, show clean text badge alongside the popup
+                if plate:
+                    text_w, text_h = metrics.horizontalAdvance(plate) + 12, metrics.height() + 4
+                    badge_x = popup_rect.center().x() - text_w / 2.0
+                    badge_x = max(rect.left() + 2.0, min(rect.right() - text_w - 2.0, badge_x))
+                    
+                    # Position above or below popup depending on available space
+                    if popup_rect.bottom() + text_h + 4.0 <= rect.bottom():
+                        badge_y = popup_rect.bottom() + 2.0
+                    else:
+                        badge_y = max(rect.top() + 2.0, popup_rect.top() - text_h - 2.0)
+                    
+                    badge = QRectF(badge_x, badge_y, text_w, text_h)
+                    painter.fillRect(badge, QColor(10, 10, 10, 235))
+                    painter.setPen(QPen(QColor(255, 255, 255), 1))
+                    painter.drawRect(badge)
+                    painter.setPen(QColor(0, 255, 64) if item.get("plate_reliable") else QColor(255, 255, 255))
+                    painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, plate)
+
+            elif plate:
+                # If plate text is available without crop, draw a crisp white-bordered plate box
+                text_w, text_h = metrics.horizontalAdvance(plate) + 16, metrics.height() + 10
+                popup_w, popup_h = max(90.0, float(text_w)), max(30.0, float(text_h))
+                popup_x = max(rect.left() + 2.0, min(rect.right() - popup_w - 2.0, box.center().x() - popup_w / 2.0))
+                popup_y = box.top() - popup_h - 10.0
+                if popup_y < rect.top() + 2.0:
+                    popup_y = min(rect.bottom() - popup_h - 2.0, box.bottom() + 8.0)
+                popup_rect = QRectF(popup_x, popup_y, popup_w, popup_h)
+                painter.setPen(QPen(QColor(255, 255, 255), 3))
+                painter.setBrush(QColor(10, 10, 10, 240))
+                painter.drawRect(popup_rect)
+                painter.setPen(QColor(255, 255, 255))
+                painter.drawText(popup_rect, Qt.AlignmentFlag.AlignCenter, plate)
+
+            # Compact vehicle identifier tag on top-left of the box (e.g. #3 CAR)
+            if not compact:
+                tag = f"#{item['track_id']} {str(item.get('vehicle_type', '')).upper()}"
+                tag_w, tag_h = metrics.horizontalAdvance(tag) + 6, metrics.height()
+                tag_rect = QRectF(box.left(), box.top() - tag_h - 2, tag_w, tag_h)
+                if tag_rect.top() >= rect.top():
+                    painter.fillRect(tag_rect, QColor(0, 0, 0, 180))
+                    painter.setPen(QColor(220, 220, 220))
+                    painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, tag)
+
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
 
     # -- interaction ----------------------------------------------------

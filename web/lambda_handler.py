@@ -81,38 +81,46 @@ def handler(event, context):
         environ["HTTP_COOKIE"] = "; ".join(cookies)
 
     # 4. Invoke Flask WSGI App
-    response_status = ["200 OK"]
-    response_headers = []
+    try:
+        response_status = ["200 OK"]
+        response_headers = []
 
-    def start_response(status, headers, exc_info=None):
-        response_status[0] = status
-        response_headers.extend(headers)
+        def start_response(status, headers, exc_info=None):
+            response_status[0] = status
+            response_headers.extend(headers)
 
-    response_iter = app.wsgi_app(environ, start_response)
-    response_body = b"".join(response_iter)
+        response_iter = app.wsgi_app(environ, start_response)
+        response_body = b"".join(response_iter)
 
-    status_code = int(response_status[0].split()[0])
-    
-    # 5. Format Response
-    resp_headers_dict = {}
-    for k, v in response_headers:
-        resp_headers_dict[k] = v
+        status_code = int(response_status[0].split()[0])
+        
+        # 5. Format Response
+        resp_headers_dict = {}
+        cookies_list = []
+        for k, v in response_headers:
+            if k.lower() == "set-cookie":
+                cookies_list.append(v)
+            resp_headers_dict[k] = v
 
-    # Binary check (images/icons)
-    content_type = resp_headers_dict.get("Content-Type", "")
-    is_binary = any(t in content_type for t in ["image/", "font/", "octet-stream", "zip", "pdf"])
+        # Binary check (images/icons)
+        content_type = resp_headers_dict.get("Content-Type", "")
+        is_binary = any(t in content_type for t in ["image/", "font/", "octet-stream", "zip", "pdf"])
 
-    if is_binary:
-        return {
+        ret = {
             "statusCode": status_code,
             "headers": resp_headers_dict,
-            "body": base64.b64encode(response_body).decode("utf-8"),
-            "isBase64Encoded": True
+            "body": base64.b64encode(response_body).decode("utf-8") if is_binary else response_body.decode("utf-8", errors="replace"),
+            "isBase64Encoded": is_binary
         }
-    else:
+        if cookies_list:
+            ret["cookies"] = cookies_list
+        return ret
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
         return {
-            "statusCode": status_code,
-            "headers": resp_headers_dict,
-            "body": response_body.decode("utf-8", errors="replace"),
+            "statusCode": 500,
+            "headers": {"Content-Type": "application/json"},
+            "body": json.dumps({"error": "Internal Server Error", "details": str(exc)}),
             "isBase64Encoded": False
         }
