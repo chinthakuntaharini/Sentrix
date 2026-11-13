@@ -13,6 +13,8 @@ from typing import Optional, Tuple, List, Dict, Any
 import cv2
 import numpy as np
 
+from multicam.plate_image import MIN_PLATE_HEIGHT, MIN_PLATE_WIDTH
+
 logger = logging.getLogger(__name__)
 
 INDIAN_STATES = {
@@ -170,11 +172,22 @@ def inset_plate_crop(crop: np.ndarray, fx: float = 0.04, fy: float = 0.10) -> np
     return crop[int(h * fy):h - int(h * fy), int(w * fx):w - int(w * fx)]
 
 
+MIN_GRAMMAR_SCORE = 0.85       # clean_and_parse_indian_plate: at or above = a valid registration format
+STRONG_READING = 0.60          # a valid registration read this surely ends the search
+
+
 class MultiPathPlateExtractor:
     """
-    Exhaustive Multi-Path License Plate Extractor.
-    Guarantees extraction whenever a number plate is present in a vehicle image.
+    Bounded second look for a number plate in one vehicle image.
+
+    Two ways to find the plate, in order: the trained plate detector, and - only when
+    it finds nothing - one text search over the lower part of the vehicle. Each plate
+    found is read as captured and once more enhanced. At most a handful of OCR calls
+    per image (it used to be several dozen, 15-25 s on a CPU), and only text that is a
+    valid Indian registration is returned: free text on a vehicle is not a plate.
     """
+
+    MAX_CANDIDATES = 2
 
     def __init__(self, ocr_reader=None, plate_locator=None):
         self._ocr_reader = ocr_reader
@@ -195,9 +208,39 @@ class MultiPathPlateExtractor:
             except Exception as e:
                 logger.warning(f"Could not initialize PlateLocator: {e}")
 
+    @staticmethod
+    def _score(text: str, conf: float, weight: float) -> Optional[Tuple[str, str, float]]:
+        """(display, norm, confidence) when `text` is a valid registration, else None."""
+        disp, norm, grammar = clean_and_parse_indian_plate(text)
+        if not disp or not norm or grammar < MIN_GRAMMAR_SCORE:
+            return None
+        return disp, norm, min(0.99, float(conf) * weight * grammar)
+
+    def _read(self, image: np.ndarray, easy) -> List[Tuple[str, float]]:
+        """All texts one OCR pass finds in `image`, joined left to right as well as singly."""
+        out: List[Tuple[str, float]] = []
+        if easy is not None:
+            try:
+                dets = easy.readtext(image, detail=1, paragraph=False)
+                dets = sorted(dets, key=lambda d: min(p[0] for p in d[0]))
+                out.extend((str(t), float(c)) for _box, t, c in dets)
+                if len(dets) > 1:                     # a plate split into two text boxes
+                    out.append(("".join(str(t) for _b, t, _c in dets),
+                                min(float(c) for _b, _t, c in dets)))
+            except Exception as e:
+                logger.debug(f"EasyOCR error: {e}")
+        elif self._ocr_reader is not None:
+            try:
+                text, conf = self._ocr_reader.extract_with_confidence(image)
+                if text:
+                    out.append((str(text), float(conf)))
+            except Exception as e:
+                logger.debug(f"OCR reader error: {e}")
+        return out
+
     def extract(self, vehicle_image: np.ndarray) -> Tuple[Optional[str], Optional[str], float, str]:
         """
-        Extract license plate from a vehicle image by testing all viable paths.
+        Find and read the number plate in a vehicle image.
         Returns: (plate_display, plate_norm, confidence, detection_method)
         """
         if vehicle_image is None or vehicle_image.size == 0:
@@ -205,109 +248,60 @@ class MultiPathPlateExtractor:
 
         self._ensure_components()
         vh, vw = vehicle_image.shape[:2]
-        candidates = []  # List of (crop, source_label, priority_weight)
+        easy = getattr(self._ocr_reader, "reader", None) if self._ocr_reader else None
+        found: List[Tuple[str, str, float, str]] = []         # display, norm, confidence, method
 
-        # -------------------------------------------------------------
-        # Path 1: Dedicated Trained Plate Detector (YOLO + Classical)
-        # -------------------------------------------------------------
+        # Path 1: the trained plate detector.
+        candidates: List[Tuple[np.ndarray, str, float]] = []  # crop, source, weight
         if self._plate_locator is not None:
             try:
-                dets = self._plate_locator.detect_plate_candidates(vehicle_image, max_candidates=3)
-                for crop, box, score in dets:
-                    if crop is not None and crop.size > 0:
-                        candidates.append((crop, f"plate_model_box_{score:.2f}", 1.25))
+                for crop, _box, score in self._plate_locator.detect_plate_candidates(
+                        vehicle_image, max_candidates=self.MAX_CANDIDATES):
+                    if (crop is not None and crop.size > 0
+                            and crop.shape[0] >= MIN_PLATE_HEIGHT and crop.shape[1] >= MIN_PLATE_WIDTH):
+                        candidates.append((crop, f"plate_model_box_{score:.2f}", 1.0))
             except Exception as e:
                 logger.debug(f"Plate locator error: {e}")
 
-        # -------------------------------------------------------------
-        # Path 2: Direct Text Bounding Box Discovery via OCR Engine
-        # -------------------------------------------------------------
-        easy = getattr(self._ocr_reader, "reader", None) if self._ocr_reader else None
-        if easy is not None:
+        # Path 2: no plate located - one text search over the lower part of the vehicle.
+        if not candidates and easy is not None and vw >= 4 * MIN_PLATE_WIDTH:
+            lower = vehicle_image[int(vh * 0.40):, :]
             try:
-                # Run text detection directly on the lower 60% of the vehicle
-                lower_roi = vehicle_image[int(vh * 0.40):, :]
-                dets = easy.readtext(lower_roi, detail=1, paragraph=False)
-                for box, text, conf in dets:
-                    cleaned = re.sub(r'[^A-Z0-9]', '', str(text).upper())
-                    if len(cleaned) >= 4:
-                        xs = [p[0] for p in box]
-                        ys = [p[1] for p in box]
-                        min_x = max(0, int(min(xs)) - 14)
-                        max_x = min(lower_roi.shape[1], int(max(xs)) + 14)
-                        min_y = max(0, int(min(ys)) - 8)
-                        max_y = min(lower_roi.shape[0], int(max(ys)) + 8)
-                        text_crop = lower_roi[min_y:max_y, min_x:max_x]
-                        if text_crop.size > 0:
-                            candidates.append((text_crop, f"direct_text_box_{cleaned}", 1.15))
+                for box, text, conf in easy.readtext(lower, detail=1, paragraph=False):
+                    if len(re.sub(r'[^A-Z0-9]', '', str(text).upper())) < 4:
+                        continue
+                    scored = self._score(text, conf, 0.9)
+                    if scored:
+                        found.append((*scored, "direct_text_box"))
+                    xs, ys = [p[0] for p in box], [p[1] for p in box]
+                    crop = lower[max(0, int(min(ys)) - 8):min(lower.shape[0], int(max(ys)) + 8),
+                                 max(0, int(min(xs)) - 14):min(lower.shape[1], int(max(xs)) + 14)]
+                    if crop.size > 0 and len(candidates) < self.MAX_CANDIDATES:
+                        candidates.append((crop, "direct_text_box", 0.9))
             except Exception as e:
                 logger.debug(f"Direct text discovery error: {e}")
 
-        # -------------------------------------------------------------
-        # Path 3: Geometric Mounting Zone Slices
-        # -------------------------------------------------------------
-        h, w = vh, vw
-        slices = [
-            ("bumper_center", vehicle_image[int(h * 0.55):int(h * 0.85), int(w * 0.20):int(w * 0.80)]),
-            ("bumper_lower", vehicle_image[int(h * 0.65):int(h * 0.95), int(w * 0.25):int(w * 0.75)]),
-            ("trunk_mid", vehicle_image[int(h * 0.45):int(h * 0.75), int(w * 0.25):int(w * 0.75)]),
-            ("lower_vehicle_half", vehicle_image[int(h * 0.45):, :])
-        ]
-        for name, sl in slices:
-            if sl is not None and sl.size > 0:
-                candidates.append((sl, name, 0.85))
+        # Read each plate found: as captured, then enhanced with a margin.
+        for crop, source, weight in candidates:
+            if any(conf >= STRONG_READING for _d, _n, conf, _m in found):
+                break
+            for variant, image in (("raw", crop),
+                                   ("enhanced", pad_plate_crop(enhance_plate_crop(crop, target_height=96)))):
+                for text, conf in self._read(image, easy):
+                    scored = self._score(text, conf, weight)
+                    if scored:
+                        found.append((*scored, f"{source}_{variant}"))
+                if any(conf >= STRONG_READING for _d, _n, conf, _m in found):
+                    break
 
-        # -------------------------------------------------------------
-        # Phase 2: Run Multi-Variant OCR across Candidates
-        # -------------------------------------------------------------
-        scored_candidates = []
-
-        for cand_crop, src, weight in candidates:
-            if cand_crop is None or cand_crop.size == 0:
-                continue
-
-            variants = [
-                ("raw", cand_crop),
-                ("enhanced", enhance_plate_crop(cand_crop, target_height=96, max_width=640)),
-                ("padded", pad_plate_crop(enhance_plate_crop(cand_crop, target_height=96))),
-                ("inset", pad_plate_crop(enhance_plate_crop(inset_plate_crop(cand_crop), target_height=64)))
-            ]
-
-            for v_name, v_img in variants:
-                # 1. OCRReader extract_with_confidence
-                if self._ocr_reader is not None:
-                    try:
-                        txt, conf = self._ocr_reader.extract_with_confidence(v_img)
-                        if txt:
-                            disp, norm, p_score = clean_and_parse_indian_plate(txt)
-                            if disp and norm:
-                                final_conf = float(conf) * weight * p_score
-                                scored_candidates.append((disp, norm, final_conf, f"{src}_{v_name} (extract)", txt))
-                                if final_conf >= 0.75:
-                                    return disp, norm, min(0.99, final_conf), f"{src}_{v_name}"
-                    except Exception:
-                        pass
-
-                # 2. EasyOCR raw readtext
-                if easy is not None:
-                    try:
-                        raw_dets = easy.readtext(v_img, detail=1, paragraph=False)
-                        for _r_box, r_txt, r_conf in raw_dets:
-                            disp, norm, p_score = clean_and_parse_indian_plate(r_txt)
-                            if disp and norm:
-                                final_conf = float(r_conf) * weight * p_score
-                                scored_candidates.append((disp, norm, final_conf, f"{src}_{v_name} (readtext)", r_txt))
-                                if final_conf >= 0.75:
-                                    return disp, norm, min(0.99, final_conf), f"{src}_{v_name}"
-                    except Exception:
-                        pass
-
-        if scored_candidates:
-            scored_candidates.sort(key=lambda x: x[2], reverse=True)
-            best = scored_candidates[0]
-            return best[0], best[1], min(0.99, best[2]), best[3]
-
-        return None, None, 0.0, "no_plate_found"
+        if not found:
+            return None, None, 0.0, "no_plate_found"
+        # The same plate read more than once is better evidence than one stronger misread.
+        votes: Dict[str, int] = {}
+        for _disp, norm, _conf, _method in found:
+            votes[norm] = votes.get(norm, 0) + 1
+        disp, norm, conf, method = max(found, key=lambda f: (votes[f[1]], f[2]))
+        return disp, norm, conf, method
 
 
 # Global singleton instance for high-throughput re-use
@@ -317,6 +311,11 @@ def get_multi_path_extractor(ocr_reader=None, plate_locator=None) -> MultiPathPl
     global _GLOBAL_EXTRACTOR
     if _GLOBAL_EXTRACTOR is None:
         _GLOBAL_EXTRACTOR = MultiPathPlateExtractor(ocr_reader, plate_locator)
-    elif ocr_reader is not None and _GLOBAL_EXTRACTOR._ocr_reader is None:
-        _GLOBAL_EXTRACTOR._ocr_reader = ocr_reader
+    else:
+        # Fill in whatever is still missing, so the models the app has already loaded
+        # are shared instead of a second copy being loaded on first use.
+        if ocr_reader is not None and _GLOBAL_EXTRACTOR._ocr_reader is None:
+            _GLOBAL_EXTRACTOR._ocr_reader = ocr_reader
+        if plate_locator is not None and _GLOBAL_EXTRACTOR._plate_locator is None:
+            _GLOBAL_EXTRACTOR._plate_locator = plate_locator
     return _GLOBAL_EXTRACTOR

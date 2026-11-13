@@ -41,8 +41,10 @@ def _preimport_ai_libs():
         ("torch", " Loading PyTorch AI engine..."),
         ("ultralytics", " Loading YOLOv8 vehicle detector..."),
         ("easyocr", " Loading OCR text recognition..."),
-        ("paddle", " Loading PaddlePaddle (plate recogniser)..."),
     ]
+    # PaddlePaddle is deliberately not imported here: sharing a process with PyTorch slows
+    # both down several times over. Its plate recogniser runs in a worker process
+    # (ocr/paddle_rec.py).
     
     loaded_components = []
     
@@ -61,12 +63,6 @@ def _preimport_ai_libs():
                 import easyocr         # noqa: F401
                 print("[startup] [OK] easyocr OK", flush=True)
                 loaded_components.append("EasyOCR")
-            elif lib_name == "paddle":
-                # Only the native runtime here (its DLLs, like torch's, must load before Qt);
-                # the PaddleOCR plate model itself loads in the background once the app is up.
-                import paddle          # noqa: F401
-                print("[startup] [OK] paddle OK", flush=True)
-                loaded_components.append("PaddlePaddle")
         except Exception as e:
             print(f"[startup] [WARN]   {lib_name} import warning: {e}", flush=True)
             print(f"[startup]   System will continue with limited functionality", flush=True)
