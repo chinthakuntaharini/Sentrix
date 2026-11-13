@@ -13,9 +13,10 @@ History tab uses. Nothing is captured or stored here.
 
 import logging
 import os
-from typing import Any, Dict, List, Optional, Tuple
+import threading
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
                              QStackedLayout, QTabWidget, QVBoxLayout, QWidget)
@@ -63,10 +64,15 @@ class _SnapshotView(QLabel):
 class DetectionDetailPanel(QFrame):
     """Preview and details of the detection selected in the table above."""
 
+    # observation id, plate display, plate normalised, confidence, method (from a worker thread)
+    plate_recovered = pyqtSignal(str, str, str, float, str)
+
     def __init__(self, store=None, parent=None):
         super().__init__(parent)
         self.store = store
         self._record: Optional[Dict[str, Any]] = None
+        self._recovery_tried: Set[str] = set()
+        self.plate_recovered.connect(self._on_plate_recovered)
         self.setProperty("role", "card")
         self._build_ui()
         self.show_detection(None)
@@ -214,9 +220,8 @@ class DetectionDetailPanel(QFrame):
                 record["plate_confidence"] = observation.get("ocr_confidence", 0.0)
                 record["ocr_method"] = observation.get("ocr_engine", "")
 
-        # 2. On-Demand Fallback Recovery:
-        # If record and DB currently have no plate, but we have an evidence snapshot,
-        # extract the plate immediately so the user NEVER sees "No plate" when one is present.
+        # 2. On-demand recovery: a record without a plate whose evidence snapshot exists gets
+        # one more look at that snapshot in the background; the panel refreshes if it finds one.
         if (not values.get("plate") or values.get("plate") in ("No plate", "Plate not visible")) and observation:
             evidence_id = observation.get("evidence_id")
             evidence_path = None
@@ -231,31 +236,7 @@ class DetectionDetailPanel(QFrame):
                 evidence_path = record["evidence_path"]
 
             if evidence_path and os.path.exists(evidence_path):
-                try:
-                    import cv2
-                    from ocr.multi_path_plate_extractor import get_multi_path_extractor
-                    img = cv2.imread(evidence_path)
-                    if img is not None and getattr(img, "size", 0) > 0:
-                        extractor = get_multi_path_extractor()
-                        p_disp, p_norm, p_conf, p_method = extractor.extract(img)
-                        if p_disp and p_norm and p_conf >= 0.40:
-                            values["plate"] = p_disp
-                            record["plate_number"] = p_disp
-                            record["plate_confidence"] = p_conf
-                            record["ocr_method"] = f"multi_path_{p_method}"
-                            if self.store:
-                                self.store.update_observation(
-                                    observation["observation_id"],
-                                    plate_raw=p_norm,
-                                    plate_norm=p_norm,
-                                    plate_display=p_disp,
-                                    ocr_confidence=p_conf,
-                                    ocr_engine=f"multi_path_{p_method}",
-                                    plate_reliable=1,
-                                    plate_verification="snapshot"
-                                )
-                except Exception as e:
-                    logger.debug(f"On-demand plate recovery failed: {e}")
+                self._recover_plate_async(str(observation["observation_id"]), evidence_path)
 
         for key, label in self.preview_values.items():
             text = values.get(key) or ""
@@ -269,6 +250,46 @@ class DetectionDetailPanel(QFrame):
 
         self._show_snapshot(record, observation)
         self._show_details(record, observation)
+
+    def _recover_plate_async(self, observation_id: str, evidence_path: str) -> None:
+        """One more look at the stored snapshot of a record without a plate.
+
+        Reading takes a second or more, so it runs on a worker thread - never on the
+        GUI thread, where it would freeze the window on every click - and once per record.
+        """
+        if observation_id in self._recovery_tried:
+            return
+        self._recovery_tried.add(observation_id)
+
+        def work() -> None:
+            try:
+                import cv2
+                from ocr.multi_path_plate_extractor import get_multi_path_extractor
+                img = cv2.imread(evidence_path)
+                if img is None or getattr(img, "size", 0) == 0:
+                    return
+                p_disp, p_norm, p_conf, p_method = get_multi_path_extractor().extract(img)
+                if p_disp and p_norm and p_conf >= 0.40:
+                    self.plate_recovered.emit(observation_id, p_disp, p_norm, float(p_conf), str(p_method))
+            except Exception as e:
+                logger.debug(f"On-demand plate recovery failed: {e}")
+
+        threading.Thread(target=work, name="SentrixPlateRecovery", daemon=True).start()
+
+    def _on_plate_recovered(self, observation_id: str, display: str, norm: str, confidence: float,
+                            method: str) -> None:
+        """Store a recovered plate and show it if its record is still the one selected (GUI thread)."""
+        try:
+            if self.store:
+                self.store.update_observation(
+                    observation_id, plate_raw=norm, plate_norm=norm, plate_display=display,
+                    ocr_confidence=confidence, ocr_engine=f"multi_path_{method}",
+                    plate_reliable=1 if confidence >= 0.60 else 0, plate_verification="snapshot")
+        except Exception as e:
+            logger.debug(f"Could not store the recovered plate: {e}")
+            return
+        if self._record is not None and str(self._record.get("detection_id")) == observation_id:
+            self.show_detection(self._record)
 
     def _observation(self, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         observation_id = record.get("detection_id")

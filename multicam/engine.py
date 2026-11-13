@@ -51,9 +51,9 @@ from multicam.capture import (CameraStream, STATUS_CONNECTING, STATUS_OFFLINE, S
 from multicam.cloud_sync import CloudMirror
 from multicam.identity import AssociationDecision, IdentityResolver, ObservationFeatures
 from multicam.ocr_cascade import OCRCascade
-from multicam.plate_image import locate_plate_candidates, sharpness
+from multicam.plate_image import locate_plate_candidates, plate_cut_off, plate_readable, sharpness
 from multicam.plate_text import (FORMAT_BHARAT, FORMAT_INDIAN, PlateAggregator, PlateConsensus,
-                                 classify_format, consistent_reading, normalize_plate, plate_distance)
+                                 consistent_reading, normalize_plate, plate_distance)
 from multicam.plate_verify import (VERIFY_MATCH, VERIFY_SNAPSHOT, VerifiedPlate, plate_quality,
                                    verify_plate, video_only)
 from multicam.reid import AppearanceEmbedder
@@ -175,12 +175,11 @@ class TrackContext:
     next_create_attempt: float = 0.0
     pending: Optional[tuple] = None       # (decision, observation_id) awaiting storage
     movement_events: Dict[str, Tuple[str, float]] = field(default_factory=dict)   # type -> (event_id, ts)
-    snapshots: List[Tuple[float, float, np.ndarray]] = field(default_factory=list)   # (score, ts, crop)
+    # (score, ts, crop, which crop borders are borders of the camera frame)
+    snapshots: List[Tuple[float, float, np.ndarray, tuple]] = field(default_factory=list)
     plate_crops: List[Tuple[float, float, np.ndarray, float]] = field(default_factory=list)  # (quality, ts, crop, trust)
     live_plate_crop: Optional[np.ndarray] = None          # live license plate crop image for preview HUD
-    live_plate_bbox: Optional[Tuple[int, int, int, int]] = None
-    last_plate_search_ts: float = 0.0
-    last_plate_search_score: float = 0.0
+    region_reads: int = 0                 # OCR passes over the lower half when no plate was located
     finalizing: bool = False              # the one result is being decided: no more OCR
     final: Optional[VerifiedPlate] = None
     published: bool = False
@@ -197,6 +196,8 @@ class MultiCameraEngine:
     OBSERVATION_DELAY_S = 1.5          # wait this long for a plate before logging a plate-less observation
     MIN_HITS_FOR_OBSERVATION = 3       # shorter tracks are treated as detector noise
     MIN_OCR_AREA = 2500                # px^2 of the vehicle box
+    MIN_REGION_READ_WIDTH = 160        # px: narrower vehicles cannot show readable text off a located plate
+    MAX_REGION_READS = 2               # per vehicle: reads of the lower half when no plate was located
     MIN_ATTR_AREA = 1600
     OCR_MIN_INTERVAL_S = 0.3
     CONTINUATION_WINDOW_S = 20.0       # same spot, same camera, soon after: flicker, not a new vehicle
@@ -288,6 +289,8 @@ class MultiCameraEngine:
         if self._prepared:
             return
         self.monitor = ResourceMonitor()
+        self.scheduler.priority_interval = (InferenceScheduler.PRIORITY_INTERVAL if self.monitor.has_gpu
+                                            else InferenceScheduler.CPU_PRIORITY_INTERVAL)
         self.mirror = CloudMirror(self.db_manager, self.store,
                                   upload_snapshots=bool(self.settings.get("cloud_snapshots_enabled", True)))
         self._apply_settings()
@@ -356,6 +359,13 @@ class MultiCameraEngine:
         self._is_running = True
         self.mirror.start()
         if not self.synchronous:
+            # The detail panel's on-demand plate recovery reuses the models loaded here.
+            try:
+                from ocr.multi_path_plate_extractor import get_multi_path_extractor
+                get_multi_path_extractor(ocr_reader=self.components.ocr_reader,
+                                         plate_locator=self.components.plate_detector)
+            except Exception as e:
+                logger.debug(f"Plate recovery helper unavailable: {redact_text(e)}")
             num_workers = min(2, max(1, (os.cpu_count() or 2) // 2))
             self._analysis_threads = [
                 threading.Thread(target=self._analysis_loop,
@@ -740,16 +750,21 @@ class MultiCameraEngine:
             crop = job[2]
             timestamp = job[3]
             allow_cloud = job[4]
-            is_plate = len(job) > 5 and bool(job[5])
+            allow_region = len(job) > 5 and bool(job[5])
+            frame_edges = job[6] if len(job) > 6 else None
             readings: List[Tuple[Any, float, float]] = []
             best_plate = None
             best_candidate = None
             try:
-                if is_plate and crop is not None and crop.size > 0:
-                    candidates = [(crop, 1.0, 0.95)]
-                else:
-                    candidates = locate_plate_candidates(crop, self.components.plate_detector, 2, with_trust=True)
+                candidates = locate_plate_candidates(crop, self.components.plate_detector, 2, with_trust=True)
                 for plate_crop, _score, trust in candidates:
+                    located = trust >= 0.70
+                    if located and not plate_readable(plate_crop):
+                        continue                  # too few pixels for any engine: do not spend OCR on it
+                    if located and plate_cut_off(crop, plate_crop, frame_edges):
+                        continue                  # partly outside the picture: it would read as a shorter plate
+                    if not located and not allow_region:
+                        continue
                     quality = sharpness(plate_crop)
                     plate_q = plate_quality(plate_crop, trust)
                     if trust >= 0.70 and (best_candidate is None or plate_q > best_candidate[0]):
@@ -766,11 +781,13 @@ class MultiCameraEngine:
                 plate_to_save = best_plate if best_plate is not None else (best_candidate if best_candidate and len(best_candidate) > 2 and best_candidate[2] >= 0.70 else None)
                 self._results.put(("ocr", key, readings, timestamp, plate_to_save))
         elif kind == "verify":
-            _, track_uid, video, plate_crops, snapshots, allow_cloud = job
+            _, track_uid, video, plate_crops, snapshots, allow_cloud = job[:6]
+            snapshot_edges = job[6] if len(job) > 6 else None
             verified = None
             try:
                 verified = verify_plate(video, plate_crops, snapshots, self.ocr, self.components.plate_detector,
                                         max_crops=self._verify_max_crops, allow_cloud=allow_cloud,
+                                        snapshot_edges=snapshot_edges,
                                         reliable_confidence=self._plate_reliable_conf,
                                         min_confidence=self._plate_min_conf)
             finally:
@@ -898,46 +915,25 @@ class MultiCameraEngine:
         if not ctx.finalizing and area >= self.MIN_OCR_AREA:
             self._keep_snapshot(ctx, frame, (x1, y1, x2, y2), score, ts)
 
-        # Extract live plate crop for real-time floating popup HUD
-        consensus = ctx.aggregator.consensus()
-        has_reliable = bool(consensus and (consensus.reliable or consensus.format in (FORMAT_INDIAN, FORMAT_BHARAT)))
-        now_plate_search = False
-        if not ctx.finalizing and not has_reliable:
-            if ctx.live_plate_crop is None:
-                now_plate_search = (ts - ctx.last_plate_search_ts >= 0.20 and area >= 800)
-            elif ts - ctx.last_plate_search_ts >= 0.35 and (score > ctx.last_plate_search_score * 1.05 or area >= 1400):
-                now_plate_search = True
-        elif not ctx.finalizing and ctx.live_plate_crop is None and area >= 800:
-            now_plate_search = (ts - ctx.last_plate_search_ts >= 0.30)
-
-        if now_plate_search:
-            ctx.last_plate_search_ts = ts
-            ctx.last_plate_search_score = score
-            pd = self.components.plate_detector
-            if pd is not None and crop.size > 0:
-                try:
-                    candidates = pd.detect_plate_candidates(crop, max_candidates=1)
-                    if candidates:
-                        pcrop, pbox, _pscore = candidates[0]
-                        if pcrop is not None and pcrop.size > 0:
-                            ctx.live_plate_crop = self._bounded_copy(pcrop, 320)
-                            ctx.live_plate_bbox = pbox
-                            # Keep best plate crop for snapshot verification
-                            self._keep_plate_crop(ctx, (_pscore, ctx.live_plate_crop.copy(), 0.85), ts)
-                except Exception:
-                    pass
-
-        # Prioritize OCR job over attributes
+        # The plate is located and read on the analysis thread, from this frame's crop: the
+        # plate model costs as much as vehicle detection, and running it here once per
+        # vehicle per frame stalls the video as soon as a few vehicles are in view. The
+        # located crop comes back with the reading and is what the live plate popup shows.
         if self._wants_ocr(cam, ctx, area, score, ts):
             # Cloud engines get one chance per vehicle, after local OCR has had two tries.
             allow_cloud = ctx.ocr_passes >= 2 and not ctx.cloud_offered
-            plate_target = ctx.live_plate_crop.copy() if ctx.live_plate_crop is not None else crop.copy()
-            is_plate = ctx.live_plate_crop is not None
-            if self._submit_job(("ocr", ctx.key, plate_target, ts, allow_cloud, is_plate)):
+            # Reading "somewhere on the lower half" is slow and mostly finds stickers: only
+            # for a large vehicle on which the plate model has found nothing, and rarely.
+            allow_region = (ctx.live_plate_crop is None and ctx.ocr_passes >= 2
+                            and ctx.region_reads < self.MAX_REGION_READS
+                            and x2 - x1 >= self.MIN_REGION_READ_WIDTH)
+            frame_edges = (x1 <= 1, y1 <= 1, x2 >= fw - 1, y2 >= fh - 1)
+            if self._submit_job(("ocr", ctx.key, crop.copy(), ts, allow_cloud, allow_region, frame_edges)):
                 ctx.ocr_pending = not self.synchronous
                 ctx.last_ocr_ts = ts
                 ctx.last_ocr_score = score
                 ctx.cloud_offered = ctx.cloud_offered or allow_cloud
+                ctx.region_reads += 1 if allow_region else 0
 
         if not ctx.attrs_requested and area >= self.MIN_ATTR_AREA:
             ctx.attrs_requested = self._submit_job(("attrs", ctx.key, crop.copy(), track.cls))
@@ -983,7 +979,8 @@ class MultiCameraEngine:
         ctx.snapshots = [s for s in ctx.snapshots if abs(s[1] - ts) >= 0.2 or s[0] > score]
         if any(abs(s[1] - ts) < 0.2 for s in ctx.snapshots):
             return
-        ctx.snapshots.append((score, ts, self._bounded_copy(crop, self.MAX_SNAPSHOT_SIDE)))
+        frame_edges = (x1 - mx <= 0, y1 - my <= 0, x2 + mx >= fw, y2 + my >= fh)
+        ctx.snapshots.append((score, ts, self._bounded_copy(crop, self.MAX_SNAPSHOT_SIDE), frame_edges))
         ctx.snapshots.sort(key=lambda s: s[0], reverse=True)
         del ctx.snapshots[self.SNAPSHOTS_KEPT:]
 
@@ -1001,8 +998,7 @@ class MultiCameraEngine:
         if ctx.finalizing:
             if ctx.final is None or (ctx.final and ctx.final.reliable):
                 return False                      # the result is decided with a reliable plate
-        min_area = 700 if ctx.live_plate_crop is not None else self.MIN_OCR_AREA
-        if ctx.ocr_pending or area < min_area:
+        if ctx.ocr_pending or area < self.MIN_OCR_AREA:
             return False
         if ts - ctx.last_ocr_ts < self.OCR_MIN_INTERVAL_S:
             return False
@@ -1336,7 +1332,10 @@ class MultiCameraEngine:
             return
         ctx.finalizing = True
         video = self._consensus(ctx)
-        can_verify = (self._verify_snapshots and self.ocr.available and (ctx.plate_crops or ctx.snapshots or ctx.live_plate_crop is not None or ctx.best_crop is not None)
+        # A vehicle that was never large enough to keep a snapshot has nothing to read:
+        # checking it anyway only delays the vehicles whose plates can be read.
+        can_verify = (self._verify_snapshots and self.ocr.available
+                      and (ctx.plate_crops or ctx.snapshots or ctx.live_plate_crop is not None)
                       and self.settings.get("ocr_enabled", True) and (cam is None or cam.ocr_enabled))
         if not can_verify:
             self._publish(ctx, video_only(video, self._plate_min_conf))
@@ -1347,10 +1346,9 @@ class MultiCameraEngine:
         plate_crops = [(crop, trust) for _q, _t, crop, trust in ctx.plate_crops]
         if ctx.live_plate_crop is not None and not any(p[0] is ctx.live_plate_crop for p in plate_crops):
             plate_crops.insert(0, (ctx.live_plate_crop, 0.95))
-        vehicle_snaps = [crop for _s, _t, crop in ctx.snapshots]
-        if ctx.best_crop is not None and not any(s is ctx.best_crop for s in vehicle_snaps):
-            vehicle_snaps.insert(0, ctx.best_crop)
-        job = ("verify", ctx.track_uid, video, plate_crops, vehicle_snaps, allow_cloud)
+        vehicle_snaps = [s[2] for s in ctx.snapshots]
+        snapshot_edges = [s[3] for s in ctx.snapshots]
+        job = ("verify", ctx.track_uid, video, plate_crops, vehicle_snaps, allow_cloud, snapshot_edges)
         self._finalizing[ctx.track_uid] = ctx
         if self._submit_verify(job):
             self._emit_progress(ctx, "verifying")
@@ -1415,41 +1413,9 @@ class MultiCameraEngine:
         verified, final = ctx.final, ctx.final_plate
         raw_text, engine = self._result_reading(ctx)
 
-        # Fail-safe: If final plate is empty or unconfirmed, run multi-path extractor on best vehicle crop
-        if not final or not final.display:
-            try:
-                from ocr.multi_path_plate_extractor import get_multi_path_extractor
-                extractor = get_multi_path_extractor(
-                    ocr_reader=getattr(self.ocr, "easyocr", None),
-                    plate_locator=getattr(self, "plate_detector", None)
-                )
-                img = ctx.best_crop
-                if (img is None or getattr(img, "size", 0) == 0) and ctx.evidence_path and os.path.exists(ctx.evidence_path):
-                    import cv2
-                    img = cv2.imread(ctx.evidence_path)
-                if img is not None and getattr(img, "size", 0) > 0:
-                    p_disp, p_norm, p_conf, p_method = extractor.extract(img)
-                    if p_disp and p_norm and p_conf >= 0.40:
-                        fmt = classify_format(p_norm)
-                        final = PlateConsensus(
-                            text_norm=p_norm,
-                            display=p_disp,
-                            confidence=round(p_conf, 4),
-                            format=fmt,
-                            readings=1,
-                            agreeing=1,
-                            corrected=False,
-                            reliable=True,
-                            support=1.0,
-                            best_reading=p_conf
-                        )
-                        verified = VerifiedPlate(final, "snapshot", [])
-                        ctx.final = verified
-                        engine = f"multi_path_{p_method}"
-                        raw_text = p_norm
-            except Exception as e:
-                logger.debug("Multi-path extraction fallback error in _commit_result: %s", e)
-
+        # No OCR here: this runs on the inference thread under the state lock, so anything
+        # slow freezes every camera. The snapshot check (analysis thread) has already had
+        # its careful look at the vehicle, including the text-search fallback.
         self.store.update_observation(
             ctx.observation_id, plate_raw=raw_text or None, plate_norm=final.text_norm or None,
             plate_display=final.display or None, ocr_confidence=final.confidence, ocr_engine=engine or None,
@@ -1674,9 +1640,8 @@ class MultiCameraEngine:
         reliable = consensus.reliable
         _, engine = self._result_reading(ctx) if ctx.final else ("", "")
 
-        is_plausible = consensus.reliable or consensus.format in (FORMAT_INDIAN, FORMAT_BHARAT) or consensus.confidence >= self._plate_min_conf
-        plate_num = consensus.display if (reliable or is_plausible) else None
-        plate_cand = consensus.display if (consensus and not reliable and not is_plausible and consensus.confidence >= 0.20) else None
+        plate_num = consensus.display if reliable else None
+        plate_cand = consensus.display if (consensus and not reliable and (consensus.format in (FORMAT_INDIAN, FORMAT_BHARAT) or consensus.confidence >= 0.20)) else None
 
         return {
             "detection_id": ctx.observation_id,

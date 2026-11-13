@@ -101,7 +101,9 @@ class VehicleDetector:
 
         try:
             # Run inference with hardware acceleration, imgsz=480 for 2x speedup on CPU, and class filtering
-            target_conf = min(0.30, float(self.confidence_threshold))
+            # The tracker makes use of weak boxes to keep a track alive, but below 0.10 they
+            # are noise: hundreds of them per frame only cost time in suppression and tracking.
+            target_conf = max(0.10, min(0.30, float(self.confidence_threshold)))
             with torch.inference_mode():
                 results = self.model(
                     frame,

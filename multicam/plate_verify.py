@@ -27,9 +27,9 @@ from typing import Any, List, Optional, Sequence, Tuple
 import numpy as np
 
 from multicam.ocr_cascade import OCRCascade, OCRResult
-from multicam.plate_image import locate_plate_candidates, sharpness
+from multicam.plate_image import locate_plate_candidates, plate_cut_off, plate_readable, sharpness
 from multicam.plate_text import (FORMAT_BHARAT, FORMAT_INDIAN, FORMAT_INVALID, PlateAggregator,
-                                 PlateConsensus, chars_confusable, classify_format, consistent_reading, format_display)
+                                 PlateConsensus, chars_confusable, consistent_reading, format_display)
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,9 @@ VERIFY_VIDEO = "video"
 VERIFY_NONE = "none"
 
 _VALID = (FORMAT_INDIAN, FORMAT_BHARAT)
+
+LOCATED_TRUST = 0.70          # at or above: a detector located this crop as a plate
+MIN_REGION_WIDTH = 160        # px: narrower snapshots cannot show legible text off a located plate
 
 
 @dataclass
@@ -71,7 +74,8 @@ def plate_quality(crop: np.ndarray, trust: float = 1.0) -> float:
 
 def read_snapshots(plate_crops: Sequence[Tuple[np.ndarray, float]], vehicle_snapshots: Sequence[np.ndarray],
                    cascade: OCRCascade, plate_detector: Any = None, max_crops: int = 2,
-                   allow_cloud: bool = False, reliable_confidence: float = 0.6
+                   allow_cloud: bool = False, reliable_confidence: float = 0.6,
+                   snapshot_edges: Optional[Sequence[Any]] = None
                    ) -> Tuple[PlateConsensus, List[SnapshotReading]]:
     """Read the best plate views of one vehicle carefully and vote on them.
 
@@ -80,18 +84,34 @@ def read_snapshots(plate_crops: Sequence[Tuple[np.ndarray, float]], vehicle_snap
     The best plate view from tracking is read, then the plate in the sharpest
     snapshots - a different frame, so the two are separate looks at the plate -
     then further plate views while fewer than `max_crops` were read.
+    Crops with too few pixels to read are skipped, so a vehicle that never came
+    close costs nothing here. `snapshot_edges` says, per snapshot, which of its
+    borders are borders of the camera frame: a plate running into one is cut off
+    and is not read.
     """
     crops: List[Tuple[np.ndarray, float]] = []
     for crop, trust in plate_crops:
-        if crop is not None and crop.size > 0 and len(crops) < max_crops:
+        if len(crops) < max_crops and plate_readable(crop):
             crops.append((crop, trust))
+    region: Optional[Tuple[np.ndarray, float]] = None
     if len(crops) < max_crops:
-        for snapshot in vehicle_snapshots:
+        for index, snapshot in enumerate(vehicle_snapshots):
             if len(crops) >= max_crops:
                 break
+            edges = snapshot_edges[index] if snapshot_edges and index < len(snapshot_edges) else None
             for crop, _score, trust in locate_plate_candidates(snapshot, plate_detector, 1, with_trust=True)[:1]:
-                if crop is not None and crop.size > 0:
-                    crops.append((crop, trust))
+                if crop is None or crop.size == 0:
+                    continue
+                if trust >= LOCATED_TRUST:
+                    if plate_readable(crop) and not plate_cut_off(snapshot, crop, edges):
+                        crops.append((crop, trust))
+                elif region is None and snapshot.shape[1] >= MIN_REGION_WIDTH:
+                    region = (crop, trust)
+    if not crops and region is not None:
+        # No plate was located on any view. One careful look for text on the lower half of
+        # the best view, and only of a vehicle large enough for that text to be legible:
+        # reading every view of every distant vehicle this way is what makes results late.
+        crops.append(region)
 
     aggregator = PlateAggregator(reliable_confidence)
     readings: List[SnapshotReading] = []
@@ -103,36 +123,6 @@ def read_snapshots(plate_crops: Sequence[Tuple[np.ndarray, float]], vehicle_snap
                 readings.append(SnapshotReading(result, confidence, quality))
 
     consensus = aggregator.consensus()
-    # Multi-path fallback: If aggregator produced no plate or low confidence, run multi-path extractor
-    if not consensus or not consensus.text_norm or consensus.format == FORMAT_INVALID or not consensus.reliable:
-        try:
-            from ocr.multi_path_plate_extractor import get_multi_path_extractor
-            extractor = get_multi_path_extractor(
-                ocr_reader=getattr(cascade, "easyocr", None),
-                plate_locator=plate_detector
-            )
-            for snp in vehicle_snapshots:
-                if snp is None or snp.size == 0:
-                    continue
-                disp, norm, conf, method = extractor.extract(snp)
-                if disp and norm and conf >= 0.40:
-                    fmt = classify_format(norm)
-                    consensus = PlateConsensus(
-                        text_norm=norm,
-                        display=disp,
-                        confidence=round(conf, 4),
-                        format=fmt,
-                        readings=len(readings) + 1,
-                        agreeing=1,
-                        corrected=False,
-                        reliable=True,
-                        support=1.0,
-                        best_reading=conf
-                    )
-                    break
-        except Exception as e:
-            logger.debug("Multi-path extraction fallback error in read_snapshots: %s", e)
-
     return consensus, readings
 
 
@@ -204,38 +194,14 @@ def decide(video: PlateConsensus, snapshot: PlateConsensus, *, reliable_confiden
 def verify_plate(video: PlateConsensus, plate_crops: Sequence[Tuple[np.ndarray, float]],
                  vehicle_snapshots: Sequence[np.ndarray], cascade: Optional[OCRCascade],
                  plate_detector: Any = None, *, max_crops: int = 2, allow_cloud: bool = False,
-                 reliable_confidence: float = 0.6, min_confidence: float = 0.30) -> VerifiedPlate:
+                 reliable_confidence: float = 0.6, min_confidence: float = 0.30,
+                 snapshot_edges: Optional[Sequence[Any]] = None) -> VerifiedPlate:
     """Verify a vehicle's video plate result against its snapshots (slow: analysis thread)."""
     snapshot, readings = PlateConsensus(), []
     if plate_crops or vehicle_snapshots:
         if cascade is not None and cascade.available:
             snapshot, readings = read_snapshots(plate_crops, vehicle_snapshots, cascade, plate_detector,
-                                                max_crops, allow_cloud, reliable_confidence)
-        else:
-            # Multi-path fallback even when cascade is uninitialized/unavailable
-            try:
-                from ocr.multi_path_plate_extractor import get_multi_path_extractor
-                extractor = get_multi_path_extractor(plate_locator=plate_detector)
-                for snp in vehicle_snapshots:
-                    if snp is not None and getattr(snp, "size", 0) > 0:
-                        disp, norm, conf, method = extractor.extract(snp)
-                        if disp and norm and conf >= 0.40:
-                            fmt = classify_format(norm)
-                            snapshot = PlateConsensus(
-                                text_norm=norm,
-                                display=disp,
-                                confidence=round(conf, 4),
-                                format=fmt,
-                                readings=1,
-                                agreeing=1,
-                                corrected=False,
-                                reliable=True,
-                                support=1.0,
-                                best_reading=conf
-                            )
-                            break
-            except Exception as e:
-                logger.debug("Fallback error in verify_plate: %s", e)
+                                                max_crops, allow_cloud, reliable_confidence, snapshot_edges)
     if snapshot and not snapshot.reliable and snapshot.confidence < min_confidence:
         snapshot = PlateConsensus()                # signage-strength text: not a reading of the plate
     consensus, outcome = decide(video, snapshot, reliable_confidence=reliable_confidence,

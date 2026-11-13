@@ -61,6 +61,7 @@ class OCRCascade:
     CLOUD_PAUSE_SECONDS = 600.0
 
     STRONG_RECOGNISER = 0.85        # a recogniser reading this sure of a valid plate makes EasyOCR redundant
+    SECOND_OPINION = 0.50           # ... and from this sure, EasyOCR reads once and is not retried
 
     def __init__(self, primary: Any = None,
                  local_fallbacks: Optional[List[Tuple[str, Any]]] = None,
@@ -157,7 +158,11 @@ class OCRCascade:
             prepared, method = prepare_plate(plate_crop)
             primary = self._run_primary(prepared)
             easy = getattr(self.primary, "reader", None)
-            if easy is not None and hasattr(easy, "readtext"):
+            # Once a recogniser has read a valid registration, EasyOCR is a second opinion
+            # and one pass is enough for that. The retries below are for crops nothing has
+            # read yet; on a CPU they are most of the cost of a reading.
+            second_opinion = self._strong(results, self.SECOND_OPINION)
+            if easy is not None and hasattr(easy, "readtext") and not second_opinion:
                 if primary is None or primary.confidence < 0.60:
                     raw_primary = self._run_primary(plate_crop)
                     if raw_primary:

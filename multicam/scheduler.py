@@ -33,10 +33,14 @@ class _CameraSlot:
 
 class InferenceScheduler:
     PRIORITY_INTERVAL = 0.033        # seconds between passes for the selected camera (supports up to 30 FPS)
+    # Without a GPU a detection pass takes 40-50 ms: at 30 passes a second detection alone
+    # would keep the CPU busy and leave nothing for reading plates. Tracking is as good at 10.
+    CPU_PRIORITY_INTERVAL = 0.10
     PRIORITY_WEIGHT = 3.0
 
     def __init__(self, clock: Callable[[], float] = time.time):
         self._clock = clock
+        self.priority_interval = self.PRIORITY_INTERVAL
         self._lock = threading.Lock()   # cameras are added/removed from the UI thread
         self._slots: Dict[str, _CameraSlot] = {}
         self.priority_camera: Optional[str] = None
@@ -59,7 +63,7 @@ class InferenceScheduler:
     def _effective_interval(self, camera_id: str, slot: _CameraSlot) -> float:
         is_priority = (camera_id == self.priority_camera) or (self.priority_camera is None and len(self._slots) == 1)
         if is_priority:
-            return min(slot.interval, self.PRIORITY_INTERVAL)
+            return min(slot.interval, self.priority_interval)
         return slot.interval * min(2.0, self.load_factor)
 
     def effective_interval(self, camera_id: str) -> float:

@@ -26,6 +26,62 @@ def sharpness(image: np.ndarray) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
+MIN_PLATE_HEIGHT = 20                # px, located crop including its margin
+MIN_PLATE_WIDTH = 56
+
+
+def plate_readable(crop: np.ndarray) -> bool:
+    """Whether a located plate crop has enough pixels for OCR to have a chance.
+
+    Characters fill roughly half the height of a located crop, and under ~10 px they
+    are read wrong as often as right however the crop is enlarged - and two wrong
+    readings that happen to agree get published as a plate. Reading such crops costs
+    as much as reading a good one.
+    """
+    return (crop is not None and crop.size > 0
+            and crop.shape[0] >= MIN_PLATE_HEIGHT and crop.shape[1] >= MIN_PLATE_WIDTH)
+
+
+FrameEdges = Tuple[bool, bool, bool, bool]      # image borders that are also borders of the camera frame:
+                                                # left, top, right, bottom
+
+
+def _slice_offset(parent: np.ndarray, child: np.ndarray) -> Optional[Tuple[int, int]]:
+    """(x, y) of `child` inside `parent` when it is a slice of it, else None."""
+    try:
+        if not np.shares_memory(parent, child):
+            return None
+        offset = child.__array_interface__["data"][0] - parent.__array_interface__["data"][0]
+        if offset < 0 or parent.strides[0] <= 0 or parent.strides[1] <= 0:
+            return None
+        y, rest = divmod(offset, parent.strides[0])
+        return int(rest // parent.strides[1]), int(y)
+    except Exception:
+        return None
+
+
+def plate_cut_off(image: np.ndarray, plate_crop: np.ndarray, frame_edges: Optional[FrameEdges],
+                  margin: int = 2) -> bool:
+    """Whether a plate located in `image` runs into the border of the camera frame.
+
+    A vehicle entering or leaving the picture shows part of its plate. The visible
+    part reads cleanly, frame after frame, as a shorter registration ('MP04ED60' of
+    'MP04ED6066') - which is exactly what an agreed, confident, wrong result looks
+    like. Such a plate is not read until it is whole.
+    """
+    if not frame_edges or not any(frame_edges) or image is None or plate_crop is None:
+        return False
+    offset = _slice_offset(image, plate_crop)
+    if offset is None:
+        return False
+    x, y = offset
+    h, w = plate_crop.shape[:2]
+    ih, iw = image.shape[:2]
+    left, top, right, bottom = frame_edges
+    return bool((left and x <= margin) or (top and y <= margin)
+                or (right and x + w >= iw - margin) or (bottom and y + h >= ih - margin))
+
+
 def _order_quad(pts: np.ndarray) -> np.ndarray:
     """Order 4 points as top-left, top-right, bottom-right, bottom-left."""
     pts = pts.reshape(4, 2).astype(np.float32)

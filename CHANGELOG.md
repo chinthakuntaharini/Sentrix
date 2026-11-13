@@ -2,6 +2,37 @@
 
 All notable changes to Sentrix will be documented in this file.
 
+## [2.1.1] - 2026-11-14 - Pipeline stalls and late / missing plates fixed
+
+Measured on a 55 s, 848x478 test clip with the GPU build (RTX 3050): AI passes went from
+4 to 26 per second, plates read from 2 to 8, and a plate is now published about a second
+after the vehicle appears instead of more than a minute later. Longest stall of the video
+loop: 21.7 s before, under 0.02 s after.
+
+### Fixed
+- **OCR no longer runs on the video loop.** The multi-path extractor ran inside
+  `_commit_result` (inference thread, under the state lock) and the plate model ran once per
+  vehicle per frame in `_update_track`; both now happen on the analysis threads only.
+- **PaddleOCR recogniser moved to a worker process** (`ocr/paddle_worker.py`). In the app's
+  process it held the interpreter lock for every recognition (a 12 ms detection pass took
+  seconds while it ran), inherited `OMP_NUM_THREADS=1` (about 200 ms a plate instead of 50) and
+  dropped PyTorch to one thread. `main.py` no longer imports PaddlePaddle.
+- **Multi-path extractor bounded**: a handful of OCR calls per image instead of several dozen
+  (15-25 s on a CPU), and it returns valid registrations only. Removed from snapshot
+  verification, where the careful reading already covers it.
+- **Detection detail panel** no longer freezes the window: on-demand plate recovery runs on a
+  worker thread, once per record, and shares the models the engine has loaded.
+- **Unreadable views are skipped**: plate crops under 56x20 px, and plates cut off by the
+  frame border (a vehicle entering the picture read as a shorter plate, e.g. `MP04ED60`).
+- **Shutdown** no longer hangs on pending vehicles.
+
+### Changed
+- Without a GPU the selected camera gets 10 AI passes per second instead of 30, leaving CPU
+  time for plate reading. With a GPU it stays at 30.
+- The vehicle detector's confidence floor is 0.10, whatever the display threshold.
+- EasyOCR reads a plate once, without retries, when the recogniser has already read a valid
+  registration from it.
+
 ## [2.1.0] - 2026-11-13 - Real-Time Plate Extraction, Live Reticle HUD & Speed Enforcement
 
 ### Added

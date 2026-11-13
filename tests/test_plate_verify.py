@@ -9,9 +9,11 @@ import unittest
 import numpy as np
 
 from multicam.ocr_cascade import OCRCascade, OCRResult
+from multicam.plate_image import plate_cut_off, plate_readable
 from multicam.plate_text import PlateAggregator
 from multicam.plate_verify import (VERIFY_MATCH, VERIFY_NONE, VERIFY_SNAPSHOT, VERIFY_VIDEO, decide,
                                    verify_plate, video_only)
+from ocr.multi_path_plate_extractor import MultiPathPlateExtractor
 
 
 def vote(*readings):
@@ -100,6 +102,83 @@ class VerifyPlateTests(unittest.TestCase):
         result = verify_plate(video, [(self.plate, 1.0)], [], None)
         self.assertEqual((result.consensus.text_norm, result.outcome), ("TS09AB1234", VERIFY_VIDEO))
         self.assertEqual(video_only(vote(("EMSES", 0.12))).outcome, VERIFY_NONE)
+
+
+class PlateStub:
+    """Plate detector that 'finds' one fixed box in whatever image it is given."""
+
+    def __init__(self, box):
+        self.box = box
+
+    def locate(self, image, max_candidates=2):
+        x1, y1, x2, y2 = self.box
+        return [(image[y1:y2, x1:x2], 0.9, 1.0)]
+
+    def detect_plate_candidates(self, image, max_candidates=2):
+        x1, y1, x2, y2 = self.box
+        return [(image[y1:y2, x1:x2], self.box, 0.9)]
+
+
+class ReadableViewTests(unittest.TestCase):
+    """Only plates that can be read correctly are read at all."""
+
+    SNAPSHOT = np.full((240, 320, 3), 128, dtype=np.uint8)
+
+    def read(self, box, edges=None):
+        cascade = ScriptedCascade([("TS09AB1234", 0.95, "PaddleOCR")])
+        result = verify_plate(vote(), [], [self.SNAPSHOT], cascade, PlateStub(box),
+                              snapshot_edges=[edges] if edges else None)
+        return result, cascade
+
+    def test_a_plate_with_too_few_pixels_is_not_read(self):
+        self.assertTrue(plate_readable(np.zeros((30, 110, 3), np.uint8)))
+        self.assertFalse(plate_readable(np.zeros((12, 40, 3), np.uint8)))
+        result, cascade = self.read((100, 150, 140, 162))            # 40 x 12 px
+        self.assertEqual((result.outcome, cascade.crops), (VERIFY_NONE, []))
+
+    def test_a_plate_inside_the_picture_is_read(self):
+        result, cascade = self.read((100, 150, 220, 185), edges=(False, False, True, False))
+        self.assertEqual(result.consensus.text_norm, "TS09AB1234")
+        self.assertEqual(len(cascade.crops), 1)
+
+    def test_a_plate_cut_off_by_the_frame_border_is_not_read(self):
+        # The vehicle is still entering from the right: the visible part of its plate would
+        # read, cleanly and repeatedly, as a shorter registration.
+        box = (210, 150, 320, 185)
+        self.assertTrue(plate_cut_off(self.SNAPSHOT, self.SNAPSHOT[150:185, 210:320], (False, False, True, False)))
+        result, cascade = self.read(box, edges=(False, False, True, False))
+        self.assertEqual((result.outcome, cascade.crops), (VERIFY_NONE, []))
+        # The same box at a border that is not the frame's (the next car hides the rest) is still read.
+        result, cascade = self.read(box, edges=(True, False, False, False))
+        self.assertEqual(len(cascade.crops), 1)
+
+
+class ExtractorTests(unittest.TestCase):
+    """The on-demand second look returns registrations only, in a bounded number of OCR calls."""
+
+    class Reader:
+        def __init__(self, text, conf=0.9):
+            self.text, self.conf, self.calls = text, conf, 0
+
+        def extract_with_confidence(self, image):
+            self.calls += 1
+            return self.text, self.conf
+
+    def extract(self, text):
+        reader = self.Reader(text)
+        extractor = MultiPathPlateExtractor(reader, PlateStub((100, 150, 220, 185)))
+        return extractor.extract(np.full((240, 320, 3), 128, dtype=np.uint8)), reader
+
+    def test_a_registration_is_returned(self):
+        (display, norm, confidence, _method), reader = self.extract("TS09AB1234")
+        self.assertEqual((display, norm), ("TS 09 AB 1234", "TS09AB1234"))
+        self.assertGreaterEqual(confidence, 0.6)
+        self.assertLessEqual(reader.calls, 4)
+
+    def test_other_text_on_a_vehicle_is_not_a_plate(self):
+        (display, norm, confidence, _method), reader = self.extract("SVKMSCHOOL22")
+        self.assertEqual((display, norm, confidence), (None, None, 0.0))
+        self.assertLessEqual(reader.calls, 4)
 
 
 if __name__ == "__main__":
