@@ -207,7 +207,10 @@ class MultiCameraEngine:
     PLATE_CROPS_KEPT = 2               # best plate views found during tracking
     LOCK_MIN_AGE_S = 0.5               # a plate agreed on this early is still checked before publishing
     DUPLICATE_DETECTION_IOU = 0.6      # two boxes this alike in one frame are one vehicle
-    JOB_QUEUE_SIZE = 48
+    # Small on purpose: a queued reading holds a crop of the moment it was queued. When the
+    # analysis threads cannot keep up, a refused job is retried on the vehicle's next frame
+    # with a fresh crop, where a long queue would have them read views seconds old.
+    JOB_QUEUE_SIZE = 16
     VERIFY_QUEUE_SIZE = 64
     _QUEUE_MAXSIZE = JOB_QUEUE_SIZE    # read by the existing PerformanceWidget
 
@@ -291,6 +294,10 @@ class MultiCameraEngine:
         self.monitor = ResourceMonitor()
         self.scheduler.priority_interval = (InferenceScheduler.PRIORITY_INTERVAL if self.monitor.has_gpu
                                             else InferenceScheduler.CPU_PRIORITY_INTERVAL)
+        logger.info(f"AI device: {self.monitor.ai_device}")
+        if self.monitor.gpu_unused:
+            logger.warning("An NVIDIA GPU is present but PyTorch was installed without GPU support, so the AI "
+                           "runs on the CPU. Run Install_Sentrix.bat to install the GPU build.")
         self.mirror = CloudMirror(self.db_manager, self.store,
                                   upload_snapshots=bool(self.settings.get("cloud_snapshots_enabled", True)))
         self._apply_settings()
@@ -582,6 +589,8 @@ class MultiCameraEngine:
             "memory_low": monitor.memory_is_low() if monitor else False,
             "cpu_count": monitor.cpu_count if monitor else 0,
             "has_gpu": monitor.has_gpu if monitor else False,
+            "ai_device": monitor.ai_device if monitor else "CPU",
+            "gpu_unused": monitor.gpu_unused if monitor else False,
             "reid_backend": self.embedder.backend,
             "ocr_engines": self.ocr.engine_names,
             "cloud_synced": self.mirror.synced_count if self.mirror else 0,
@@ -920,8 +929,10 @@ class MultiCameraEngine:
         # vehicle per frame stalls the video as soon as a few vehicles are in view. The
         # located crop comes back with the reading and is what the live plate popup shows.
         if self._wants_ocr(cam, ctx, area, score, ts):
-            # Cloud engines get one chance per vehicle, after local OCR has had two tries.
-            allow_cloud = ctx.ocr_passes >= 2 and not ctx.cloud_offered
+            # Cloud engines are not asked while the vehicle is in view: a request holds an
+            # analysis thread for a second or more, and in traffic that starves every other
+            # vehicle of readings. They get their one chance per vehicle at the snapshot check.
+            allow_cloud = False
             # Reading "somewhere on the lower half" is slow and mostly finds stickers: only
             # for a large vehicle on which the plate model has found nothing, and rarely.
             allow_region = (ctx.live_plate_crop is None and ctx.ocr_passes >= 2
@@ -932,7 +943,6 @@ class MultiCameraEngine:
                 ctx.ocr_pending = not self.synchronous
                 ctx.last_ocr_ts = ts
                 ctx.last_ocr_score = score
-                ctx.cloud_offered = ctx.cloud_offered or allow_cloud
                 ctx.region_reads += 1 if allow_region else 0
 
         if not ctx.attrs_requested and area >= self.MIN_ATTR_AREA:

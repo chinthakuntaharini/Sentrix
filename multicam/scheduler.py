@@ -28,6 +28,8 @@ class _CameraSlot:
     interval: float
     last_run: float = 0.0
     last_seq: int = -1
+    seen_seq: int = -1               # newest frame number seen, analysed or not
+    last_new_frame: float = 0.0      # when that frame turned up: tells a live camera from a dead one
     runs: Deque[float] = field(default_factory=lambda: deque(maxlen=20))
 
 
@@ -37,10 +39,12 @@ class InferenceScheduler:
     # would keep the CPU busy and leave nothing for reading plates. Tracking is as good at 10.
     CPU_PRIORITY_INTERVAL = 0.10
     PRIORITY_WEIGHT = 3.0
+    LIVE_WINDOW_S = 3.0              # a camera with no new frame for this long is not delivering
 
     def __init__(self, clock: Callable[[], float] = time.time):
         self._clock = clock
         self.priority_interval = self.PRIORITY_INTERVAL
+        self._live = 0                  # cameras currently delivering frames
         self._lock = threading.Lock()   # cameras are added/removed from the UI thread
         self._slots: Dict[str, _CameraSlot] = {}
         self.priority_camera: Optional[str] = None
@@ -61,9 +65,16 @@ class InferenceScheduler:
                     self._slots[camera_id] = _CameraSlot(interval=max(0.02, interval))
 
     def _effective_interval(self, camera_id: str, slot: _CameraSlot) -> float:
-        is_priority = (camera_id == self.priority_camera) or (self.priority_camera is None and len(self._slots) == 1)
-        if is_priority:
+        if camera_id == self.priority_camera:
             return min(slot.interval, self.priority_interval)
+        if self.priority_camera is None:
+            # With no camera selected, the AI budget (one pass per priority interval) is
+            # shared by the cameras that are delivering frames. One live camera gets all of
+            # it - also when other cameras are configured but offline - and a full wall
+            # falls back to each camera's own interval.
+            shared = self.priority_interval * max(1, self._live)
+            if shared < slot.interval:
+                return shared
         return slot.interval * min(2.0, self.load_factor)
 
     def effective_interval(self, camera_id: str) -> float:
@@ -76,12 +87,17 @@ class InferenceScheduler:
         best, best_urgency = None, 1.0
         with self._lock:
             slots = list(self._slots.items())
+        seqs = {}
         for camera_id, slot in slots:
-            if frame_seq(camera_id) == slot.last_seq:
+            seq = seqs[camera_id] = frame_seq(camera_id)
+            if seq != slot.seen_seq:
+                slot.seen_seq, slot.last_new_frame = seq, now
+        self._live = sum(1 for _camera_id, slot in slots if now - slot.last_new_frame < self.LIVE_WINDOW_S)
+        for camera_id, slot in slots:
+            if seqs[camera_id] == slot.last_seq:
                 continue                                    # nothing new to look at
             urgency = (now - slot.last_run) / self._effective_interval(camera_id, slot)
-            is_priority = (camera_id == self.priority_camera) or (self.priority_camera is None and len(slots) == 1)
-            if is_priority:
+            if camera_id == self.priority_camera:
                 urgency *= self.PRIORITY_WEIGHT
             if urgency >= best_urgency:
                 best, best_urgency = camera_id, urgency
@@ -137,6 +153,10 @@ class ResourceMonitor:
             self._psutil = None
         self.cpu_count = os.cpu_count() or 2
         self.has_gpu = self._detect_gpu()
+        self.gpu_name = self._gpu_name() if self.has_gpu else ""
+        # An NVIDIA card with the CPU build of PyTorch installed: the AI runs several times
+        # slower than it could. Install_Sentrix.bat installs the GPU build.
+        self.gpu_unused = not self.has_gpu and self._nvidia_present()
         self.cpu_percent = 0.0
         self.memory_percent = 0.0
         self.load_factor = 1.0
@@ -150,6 +170,25 @@ class ResourceMonitor:
             return bool(torch is not None and torch.cuda.is_available())
         except Exception:
             return False
+
+    @staticmethod
+    def _gpu_name() -> str:
+        try:
+            return str(sys.modules["torch"].cuda.get_device_name(0))
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _nvidia_present() -> bool:
+        """Whether an NVIDIA driver is installed (its nvidia-smi tool exists); starts nothing."""
+        import shutil
+        if shutil.which("nvidia-smi"):
+            return True
+        return os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe"))
+
+    @property
+    def ai_device(self) -> str:
+        return f"GPU ({self.gpu_name})" if self.has_gpu and self.gpu_name else ("GPU" if self.has_gpu else "CPU")
 
     def available_memory_mb(self) -> float:
         if self._psutil:

@@ -31,8 +31,10 @@ logger = logging.getLogger(__name__)
 
 GRID_LAYOUTS = (2, 4, 6)                 # tiles per side -> 4, 16, 36 tiles
 MAX_TILES = GRID_LAYOUTS[-1] ** 2
-_REFRESH_MS = {2: 33, 4: 66, 6: 100}     # preview refresh per layout (33ms = 30 FPS for 2x2)
-_SINGLE_REFRESH_MS = 33
+_REFRESH_MS = {2: 16, 4: 66, 6: 100}     # how often tiles look for a new frame, per layout (a tick without one is cheap)
+# One enlarged camera: look for a new frame twice per video frame, so every frame of a
+# 30 FPS source is shown (a tick with no new frame costs next to nothing).
+_SINGLE_REFRESH_MS = 16
 _WALL_GAP = 8                            # space between tiles and around the wall
 
 _STATUS_COLOURS = {
@@ -613,6 +615,7 @@ class CameraGridWidget(QWidget):
         self._tiles: List[CameraTile] = []
         self._current_fps = 0.0                       # read by the existing PerformanceWidget
         self._fps_frames = 0
+        self._fps_tiles: set = set()                  # tiles that showed a frame in this window
         self._fps_started = time.time()
         self._banner: Optional[str] = None
         self._fullscreen = False                      # set by the host window via set_fullscreen()
@@ -1158,6 +1161,7 @@ class CameraGridWidget(QWidget):
                 status = engine.camera_status(tile.camera_id)
                 if tile.update_view(frame, seq, engine.get_overlays(tile.camera_id), status):
                     self._fps_frames += 1
+                    self._fps_tiles.add(tile.index if hasattr(tile, "index") else id(tile))
             except Exception as e:                      # one bad tile must not stop the wall
                 logger.debug(f"Tile refresh error: {e}")
         self._update_summary(len([t for t in tiles if t.camera_id]))
@@ -1167,8 +1171,11 @@ class CameraGridWidget(QWidget):
         elapsed = now - self._fps_started
         if elapsed < 1.0:
             return
-        self._current_fps = (self._fps_frames / elapsed) / max(1, visible)
+        # Average over the tiles that are showing video: tiles of offline or disabled
+        # cameras have no frames to show and would make a smooth feed look like a slow one.
+        self._current_fps = (self._fps_frames / elapsed) / max(1, len(self._fps_tiles))
         self._fps_frames, self._fps_started = 0, now
+        self._fps_tiles = set()
 
         total = len(self.registry.list())
         if self.engine is None:

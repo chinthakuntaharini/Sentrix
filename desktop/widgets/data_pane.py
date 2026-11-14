@@ -267,20 +267,23 @@ class DataPane(QWidget):
             det_id = detection.get("detection_id")
             existing = next((i for i, d in enumerate(self.detections)
                              if det_id and d.get("detection_id") == det_id), None)
+            # Only the affected row is touched. Rebuilding the whole table for every vehicle
+            # and every progress update kept the GUI thread busy for longer the fuller the
+            # table got, and the video and detection stalled with it.
             if existing is not None:
                 # Same dict object, so a selected row stays selected.
-                self.detections[existing].clear()
-                self.detections[existing].update(detection)
+                record = self.detections[existing]
+                record.clear()
+                record.update(detection)
+                if not self._refresh_row(record):
+                    self._update_table_display()
             else:
                 self.detections.insert(0, detection)  # Insert at beginning (most recent first)
-            
-            # Trim cache if too large
-            if len(self.detections) > self.max_rows:
-                self.detections = self.detections[:self.max_rows]
-            
-            # Refresh the displayed table
-            self._update_table_display()
-            
+                dropped = self.detections[self.max_rows:]      # trim cache if too large
+                del self.detections[self.max_rows:]
+                if not self._insert_row(detection, dropped):
+                    self._update_table_display()
+
             # Update status
             self.status_label.setText(f"Total detections: {len(self.detections)}")
             
@@ -289,6 +292,67 @@ class DataPane(QWidget):
         except Exception as e:
             logger.error(f"Error adding detection to table: {e}", exc_info=True)
     
+    # -- single-row updates ----------------------------------------------
+
+    def _row_of(self, record: Dict[str, Any]) -> int:
+        """The table row showing `record` (-1 when it is not shown)."""
+        key = id(record)
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == key:
+                return row
+        return -1
+
+    def _edit_rows(self, change) -> None:
+        """Run `change` with sorting paused (sorting while a row is filled moves it mid-way)."""
+        self.table.blockSignals(True)
+        sorting = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)
+        # Content-sized columns are held while the cells change and measured once after.
+        header = self.table.horizontalHeader()
+        fitted = [c for c in range(self.table.columnCount())
+                  if header.sectionResizeMode(c) == QHeaderView.ResizeMode.ResizeToContents]
+        for column in fitted:
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+        try:
+            change()
+        finally:
+            for column in fitted:
+                header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+            self.table.setSortingEnabled(sorting)
+            self.table.blockSignals(False)
+
+    def _refresh_row(self, record: Dict[str, Any]) -> bool:
+        """Redraw one record's row in place. False when the table has to be rebuilt instead."""
+        if self.current_filter:
+            return False                    # the change may move the record in or out of the filter
+        row = self._row_of(record)
+        if row < 0:
+            return False
+        self._edit_rows(lambda: self._populate_table_row(row, record))
+        return True
+
+    def _insert_row(self, detection: Dict[str, Any], dropped: List[Dict[str, Any]]) -> bool:
+        """Add the newest record's row and drop the rows of trimmed records. False: rebuild instead."""
+        if self.current_filter:
+            return False
+        selected = self.selected_detection()
+
+        def change() -> None:
+            for old in dropped:
+                row = self._row_of(old)
+                if row >= 0:
+                    self.table.removeRow(row)
+                self._row_records.pop(id(old), None)
+            self.table.insertRow(0)
+            self._populate_table_row(0, detection)
+
+        self._edit_rows(change)
+        self._update_empty_state()
+        if selected is not None and any(old is selected for old in dropped):
+            self.detection_selected.emit(None)          # the selected record was trimmed away
+        return True
+
     def _update_table_display(self):
         """Update the table display with filtered data."""
         try:
@@ -303,11 +367,22 @@ class DataPane(QWidget):
             self.table.setSortingEnabled(False)
             self.table.clearSelection()
             self._row_records = {}
-            self.table.setRowCount(len(filtered_detections))
+            # Columns sized to their contents are re-measured on every cell that is set:
+            # hold their widths while the rows are filled and measure once at the end.
+            header = self.table.horizontalHeader()
+            fitted = [c for c in range(self.table.columnCount())
+                      if header.sectionResizeMode(c) == QHeaderView.ResizeMode.ResizeToContents]
+            for column in fitted:
+                header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            try:
+                self.table.setRowCount(len(filtered_detections))
 
-            # Populate table rows
-            for row, detection in enumerate(filtered_detections):
-                self._populate_table_row(row, detection)
+                # Populate table rows
+                for row, detection in enumerate(filtered_detections):
+                    self._populate_table_row(row, detection)
+            finally:
+                for column in fitted:
+                    header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
 
             self.table.setSortingEnabled(sorting)
             reselected = None
