@@ -20,6 +20,14 @@ except ImportError:
     pass
 
 
+# Detection runs as hundreds of short GPU calls per frame, each of which hands the
+# interpreter back and has to get it again. At Python's default 5 ms switch interval any
+# other thread doing Python work (the window, OCR, cloud sync) makes each of those waits
+# long: measured, a 12 ms detection pass takes over 5 seconds beside one busy thread, and
+# 21 ms at 0.5 ms. This is what keeps the video and detection from stalling under load.
+sys.setswitchinterval(0.0005)
+
+
 def _preimport_ai_libs():
     """
     Import torch and ultralytics BEFORE QApplication is created.

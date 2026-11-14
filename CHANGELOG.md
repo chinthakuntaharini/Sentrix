@@ -2,6 +2,39 @@
 
 All notable changes to Sentrix will be documented in this file.
 
+## [2.1.2] - 2026-11-14 - Smooth live view under load
+
+Measured in the main window on a 4K, 30 FPS traffic clip with the GPU build (RTX 3050) and
+300-440 rows in the Detections table: capture stays at 30 FPS, the single-camera view shows
+29-30 FPS, and the AI runs 12-15 passes a second for as long as the app is open. Before,
+the same session fell to about 2 FPS on screen and one AI pass every three seconds.
+
+### Fixed
+- **The Detections table no longer stalls the video.** Every vehicle and every progress
+  update rebuilt the whole table, and its content-sized columns re-measured every row for
+  every cell: seconds of work on the GUI thread once a few hundred rows had built up, during
+  which capture and detection waited for the interpreter. A row is now added or updated on
+  its own, and content-sized columns of all tables are measured from the visible rows only.
+- **Detection no longer waits behind other Python threads.** `main.py` sets a 0.5 ms
+  interpreter switch interval: beside one busy thread a 12 ms GPU detection pass took over
+  5 seconds at Python's default 5 ms, and takes about 20 ms now.
+- **An offline camera no longer slows the working one down.** The AI budget is shared by the
+  cameras that are delivering frames; a configured but unplugged webcam used to hold the
+  only live camera to 4 passes a second.
+- **Cloud OCR is no longer asked while a vehicle is in view** (it held an analysis thread for
+  a second or more per request); it keeps its one chance per vehicle at the snapshot check.
+- **The analysis queue is short (16)**, so readings are made from current frames instead of
+  views several seconds old.
+- **The Google Vision API key is no longer written to the log**: it is sent in a request
+  header instead of the URL that request errors quote.
+- **Video Feed FPS** in the status bar is averaged over the tiles that are showing video,
+  not over offline and disabled cameras as well ("Video below 10 FPS" on a smooth feed).
+
+### Changed
+- The status bar shows which processor the AI runs on ("AI on GPU (name)" / "AI on CPU") and
+  warns when an NVIDIA card is present but PyTorch was installed without GPU support.
+- The enlarged camera view and the 2x2 grid look for a new frame every 16 ms.
+
 ## [2.1.1] - 2026-11-14 - Pipeline stalls and late / missing plates fixed
 
 Measured on a 55 s, 848x478 test clip with the GPU build (RTX 3050): AI passes went from

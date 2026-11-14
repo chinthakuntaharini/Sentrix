@@ -263,6 +263,15 @@ class PerformanceWidget(QWidget):
             capturing = bool(self.capture_thread and getattr(self.capture_thread, '_is_running', False))
             parts.append("Capture running" if capturing else "Capture idle")
 
+            # Which processor the AI runs on - and a warning when a graphics card sits unused
+            monitor = getattr(self.detection_thread, 'monitor', None)
+            if monitor is not None and hasattr(monitor, 'ai_device'):
+                if getattr(monitor, 'gpu_unused', False):
+                    parts.append("AI on CPU - NVIDIA GPU not in use (run Install_Sentrix.bat)")
+                    tone = "warning"
+                else:
+                    parts.append(f"AI on {monitor.ai_device}")
+
             self.status_label.setText("  \u00b7  ".join(parts))
             theme.set_tone(self.status_label, tone)
             theme.set_tone(self.status_dot, tone if tone != "muted" else ("success" if detecting else "muted"))

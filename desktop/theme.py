@@ -108,6 +108,12 @@ def style_table(table: QTableView, row_height: int = 30) -> None:
     header = table.horizontalHeader()
     header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     header.setHighlightSections(False)
+    # Columns sized to their contents are re-measured on every cell change. Measuring all
+    # rows (Qt's default: up to 1000) through this Python delegate costs milliseconds per
+    # change on the GUI thread, and while that runs the capture and detection threads wait
+    # for the interpreter: a table that fills up would slow the video down. The rows on
+    # screen are enough to size a column.
+    header.setResizeContentsPrecision(0)
     header.setMinimumSectionSize(56)
     header.setFixedHeight(34)
 

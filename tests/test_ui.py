@@ -739,7 +739,9 @@ class MainWindowTests(UITestCase):
 
     def tearDown(self):
         super().tearDown()
-        for p in self.patches:
+        # Newest first: window() patches CameraStream.__init__ on every call, and undoing those
+        # oldest-first would leave the patch in place for whatever test runs next.
+        for p in reversed(self.patches):
             p.stop()
         shutil.rmtree(self.home, ignore_errors=True)
 

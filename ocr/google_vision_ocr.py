@@ -173,7 +173,9 @@ class GoogleVisionOCR:
         import requests
         import base64
         
-        url = f"https://vision.googleapis.com/v1/images:annotate?key={self._api_key}"
+        # The key goes in a header, not the URL: request errors quote the URL, and with it
+        # the key would end up in the log file.
+        url = "https://vision.googleapis.com/v1/images:annotate"
         
         # Encode image to base64
         image_b64 = base64.b64encode(image_bytes).decode('utf-8')
@@ -185,7 +187,8 @@ class GoogleVisionOCR:
             }]
         }
         
-        response = requests.post(url, json=payload, timeout=10)
+        response = requests.post(url, json=payload, timeout=10,
+                                 headers={"X-Goog-Api-Key": self._api_key})
         response.raise_for_status()
         
         result = response.json()
@@ -243,7 +246,7 @@ class GoogleVisionOCR:
                 import requests
                 import base64
                 
-                url = f"https://vision.googleapis.com/v1/images:annotate?key={self._api_key}"
+                url = "https://vision.googleapis.com/v1/images:annotate"
                 image_b64 = base64.b64encode(buf.tobytes()).decode('utf-8')
                 
                 payload = {
@@ -253,7 +256,8 @@ class GoogleVisionOCR:
                     }]
                 }
                 
-                response = requests.post(url, json=payload, timeout=10)
+                response = requests.post(url, json=payload, timeout=10,
+                                         headers={"X-Goog-Api-Key": self._api_key})
                 result = response.json()
                 
                 if 'responses' in result and result['responses'][0].get('textAnnotations'):
