@@ -7,11 +7,12 @@
 ![AWS](https://img.shields.io/badge/AWS-Cloud%20Enhanced-yellow?style=flat&logo=amazon-aws)
 ![Performance](https://img.shields.io/badge/Performance-30--60%20FPS-green?style=flat)
 ![Tests](https://img.shields.io/badge/Tests-328%20Passed-brightgreen?style=flat)
-![Version](https://img.shields.io/badge/Version-2.1.0-blue?style=flat)
+![Version](https://img.shields.io/badge/Version-2.1.2-blue?style=flat)
+![Security](https://img.shields.io/badge/Security-Cognito%20%7C%20Least--Privilege%20IAM-red?style=flat&logo=amazon-aws)
 
 ## 🎯 Overview
 
-**Sentrix v2.1** is a production-grade vehicle surveillance, detection, and automatic license plate recognition (ALPR) system engineered for **smooth, real-time operation at 30–60 FPS**. Sentrix combines edge AI inference (YOLOv8 vehicle detection + trained license plate localization), an asynchronous multi-variant OCR voting cascade, a live surveillance reticle HUD, and an interactive site map with speed enforcement alarms, backed by optional serverless AWS cloud synchronization.
+**Sentrix v2.1.2** is a vehicle surveillance, detection, and automatic license plate recognition (ALPR) system engineered for **smooth, real-time operation at 30–60 FPS**. Sentrix combines edge AI inference (YOLOv8 vehicle detection + trained license plate localization), an asynchronous multi-variant OCR voting cascade, a live surveillance reticle HUD, and an interactive site map with speed enforcement alarms, backed by optional serverless AWS cloud synchronization.
 
 ### ⚡ **What's New in v2.1**
 - 🎯 **Real-Time Multi-Variant Plate Extraction**: Direct plate crop prioritized OCR with simultaneous multi-variant analysis (unwarped, perspective rectified, padded enhanced) and automated HSRP border/screw noise trimming.
@@ -21,6 +22,22 @@
 - ⚡ **Zero-Freezing Async Pipeline**: Multi-threaded architecture isolating video capture, YOLO inference, and OCR/attribute analysis to background worker threads, eliminating GUI thread locks.
 - 📊 **Instant Plate Status in Table & Details**: Detections table and detail panel immediately display recognized plate candidates in bold accent color without getting stuck on *Scanning...*.
 - ☁️ **Enhanced AWS Cloud Sync & Web Dashboard**: Full S3 snapshot archiving, DynamoDB mirroring, multi-record batch selection, and live map visualization.
+
+### 🛠️ **v2.1.1 and v2.1.2: stability fixes** (14 Nov 2026)
+- **No more pipeline stalls:** OCR moved off the video loop, so detection no longer freezes for seconds and vehicles get a plate decision on time.
+- **Smooth live view under load:** the Detections table updates one row at a time, and the AI budget is shared only among cameras that are sending frames. Measured on a 4K 30 FPS clip with 300–440 table rows (RTX 3050): capture stays at 30 FPS, the live view at 29–30 FPS, and the AI runs 12–15 passes a second. Before the fix, the same session fell to about 2 FPS.
+- **Safer API key handling:** the Google Vision key is sent in a request header instead of the URL, so it never appears in error logs.
+
+## 🔐 Security & Cloud Architecture
+
+| Area | What Sentrix does | Where |
+|---|---|---|
+| **User sign-in** | Amazon **Cognito** user pools: sign-up with an email verification code, then sign-in. Session tokens are kept in the operating system's secure credential store (`keyring`), not in plain files | `desktop/auth/cognito_manager.py`, `desktop/auth/login_window.py` |
+| **Least-privilege IAM** | The deploy script creates the Lambda execution role with an **inline policy limited to Sentrix's own DynamoDB tables and S3 evidence bucket**. It also **detaches the broad `AmazonDynamoDBFullAccess` / `AmazonS3FullAccess` policies**. Separate policy files cover the Lambda role, the desktop runtime and setup/deploy | `deploy_to_aws_cli.py`, `aws/iam/*.json` |
+| **No secrets in code** | AWS keys come from environment variables (`AWS_ACCESS_KEY_ID`, …) or local settings. `.env.example` holds placeholders only, and API keys are never put in URLs | `desktop/settings.py`, `.env.example` |
+| **Web dashboard access** | Local-only by default. An optional access token (`SENTRIX_WEB_TOKEN`) is compared in constant time (`hmac.compare_digest`), sessions are signed with HMAC-SHA256, requests must come from the same site, and repeated wrong tokens cause a temporary lockout | `web/security.py` |
+| **Cloud services** | Serverless AWS: **Lambda** + **API Gateway** for the web API, **DynamoDB** for detections, watchlist and alerts, **S3** for evidence snapshots, **Rekognition** for optional vehicle attribute analysis | `web/lambda_handler.py`, `database/dynamodb_manager.py`, `cloud/aws_vehicle_processor.py` |
+| **Data minimisation** | All AI runs locally on the edge device by default. Cloud sync is opt-in | Settings → Cloud & Sync |
 
 ### 🎥 **Multi-Camera Monitoring & Vehicle History**
 - **Flexible Grid Layouts**: 2×2, 4×4, or 6×6 live monitoring grids with single-click tile enlargement and seamless paging.
@@ -347,13 +364,10 @@ python process_existing_vehicles.py report --output report.json
 ### **Data Handling**
 - **Local Processing**: All AI processing happens locally by default
 - **Optional Cloud**: AWS processing is opt-in only
-- **Privacy Detection**: Automatic face detection for compliance
-- **Secure Storage**: Encrypted credentials and secure API calls
-
-### **Compliance**
-- **Face Detection**: Automatic flagging of images with people
+- **Sign-in tokens**: Stored in the OS secure credential store (`keyring`), not in plain files
+- **Least-privilege access**: Cloud components get only the DynamoDB tables and S3 bucket they need (see [Security & Cloud Architecture](#-security--cloud-architecture))
+- **People in images**: When cloud analysis is on, images that contain faces are flagged
 - **Data Retention**: Configurable cleanup policies
-- **Audit Trail**: Complete logging of all processing activities
 
 ## 📋 Example Outputs
 
